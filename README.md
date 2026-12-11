@@ -17,9 +17,31 @@ In one run it:
 
 An unattended mode (`--auto`) runs every test that needs no operator on a whole batch of drives.
 
-> **Safety:** the motion tests enable the drive and move the axis, and the tool writes parameters to the drive.
+> **Designed for bench testing, not machines.** This tool was built for IndraDrive **training demo units** on a
+> bench: powered from 120 VAC, each driving a motor with only a **small, free-spinning wheel** on the shaft. Other
+> configurations will likely need changes to the settings in `config/tests.json` or to the code (see
+> [Assumptions](#assumptions)). Using it on an axis installed in a machine carries a much greater risk: the motion
+> tests enable the drive, turn the axis and write parameters to the drive.
+>
 > Use it only on equipment you are responsible for, with the axis free to turn and nobody near it. Provided as is,
 > without warranty (see [LICENSE](LICENSE)).
+
+## Assumptions
+
+The tests were written for, and only tried on, the bench setup above. In particular:
+
+- **Rotary axis, free to turn, no load.** Jog turns the axis about 1.5 turns each way, and homing turns it until it
+  finds its reference. There are no travel limits, so a linear axis or one with end stops could crash.
+- **No load on the motor.** The brake check writes the nominal load P-0-0547 = 0 (stored in the drive) and lets the
+  drive test against the brake's rated torque.
+- **E-Stop drops the main contactor only.** On the trainers the E-Stop cuts mains power and the drive's own E-Stop
+  function (P-0-0008) is inactive. The E-Stop test passes when the enabled drive drops out of operation, which may
+  not match how a machine's safety circuit is wired.
+- **Digital inputs 1–7 map to bits 0–6 of P-0-0303.** Only part of this mapping has been confirmed on hardware;
+  check yours with `watch --ip A` and adjust `config/tests.json`.
+- **Power limits are minimums.** DC bus and mains peak must be at least 100 V, which suits 120 VAC trainers
+  (≈ 160 V DC bus) and higher supply voltages alike.
+- **No Sercos master** is controlling the drives, and the PC has an Ethernet adapter used only for the drives.
 
 ## Requirements
 
@@ -62,6 +84,9 @@ DriveInventory.exe inventory --auto --nic "Ethernet 6" # unattended run
 
 `--nic` takes the number from `nics`, the adapter's IPv4 address, or part of its name. Without it you are asked to
 choose, and the choice is remembered.
+
+If `discover` finds no drives, check that the drives are on the adapter you chose and that Windows Firewall allows
+DriveInventory to receive UDP traffic (S/IP uses port 35021).
 
 ## Commands
 
