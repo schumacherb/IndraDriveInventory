@@ -43,6 +43,41 @@ The tests were written for, and only tried on, the bench setup above. In particu
   (≈ 160 V DC bus) and higher supply voltages alike.
 - **No Sercos master** is controlling the drives, and the PC has an Ethernet adapter used only for the drives.
 
+## What it changes on the drive
+
+> **This tool overwrites drive configuration.** Before using it on a drive whose settings matter, save a full
+> parameter backup (for example with IndraWorks). Read-only commands: `nics`, `discover`, `identify`, `info`,
+> `params`, `test`, `watch`, `selftest`.
+
+**Stored in the drive** (kept after power off). Only values that differ are written; the motion test changes are
+recorded as `old -> new` in the CSV column `motion_params_set`.
+
+| When | Parameter | Set to |
+|---|---|---|
+| `inventory`, `setip` (after `y` or `--yes`) | IP address, subnet mask, gateway | Unique address on the PC's subnet |
+| `inventory` (interactive, if the ID changes) | S-0-1302.0.3 Application type | Asset ID |
+| Motion tests | P-0-1206 elements 1 / 2 | +/− jog velocity (30 rpm) |
+| | P-0-1214 | Bits 0, 5, 8, 9, 10 cleared (direct fixed-value selection, motor potentiometer off) |
+| | P-0-1201, P-0-1203, P-0-1211, P-0-1213 | Ramps (1000 rad/s²) |
+| | S-0-0147 | Homing parameter bits 8/7 = 01 (position at reference point) |
+| | S-0-0150, S-0-0052 | Reference offset and reference distance = 0 |
+| | S-0-0041, S-0-0042 | Homing velocity / acceleration (10 rpm, 1000 rad/s²) |
+| Motion tests, only with a brake | P-0-0525 | Bits 9–11 and 15 cleared (check both directions, load torque determined during the check) |
+| | P-0-0547 | Nominal load = 0 |
+| | P-0-0548.0.0 – .0.3 | Brake check window, velocity and times (10°, 10 rpm, 1000 ms, 1000 ms) |
+
+**Commands run by the motion tests:**
+
+- **C1500** clears the axis's existing reference point and **C0600** homes it again with the offsets above. On a
+  machine this **replaces its home position**.
+- **C4700** easy startup mode for the duration of the tests (ended afterwards).
+- **C0400 / C0200** parameter mode, when a setting can only be changed there.
+- **C2100** holding brake check.
+- **C0500** clears a drive error left at the end (asks first in an interactive run).
+
+While the axis moves, the tool also writes Drive ON (P-0-0120), the velocity selection (P-0-1200) and the velocity
+command (S-0-0036); these are set back to off / 0 when the tests end.
+
 ## Requirements
 
 | Item | Detail |
