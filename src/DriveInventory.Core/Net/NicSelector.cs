@@ -20,6 +20,7 @@ public sealed record Nic(
     public bool IsLinkLocal => Address is not null && Address.GetAddressBytes() is [169, 254, ..];
 }
 
+/// <summary>Adapter list and matching, with no operator interaction (the console prompt is in the CLI).</summary>
 public static class NicSelector
 {
     private static string StateFile => Path.Combine(AppContext.BaseDirectory, "last_nic.txt");
@@ -52,73 +53,29 @@ public static class NicSelector
         return result;
     }
 
-    public static void Print(IEnumerable<Nic> nics)
-    {
-        Console.WriteLine($"{"#",-3} {"Name",-28} {"Status",-6} {"IPv4",-16} {"Mask",-16} {"MAC",-18} Notes");
-        foreach (var n in nics)
-        {
-            var notes = new List<string>();
-            if (n.HasDefaultGateway) notes.Add("has default gateway (likely your internet/LAN port)");
-            if (n.IsLinkLocal) notes.Add("link-local 169.254 (no static IP set)");
-            if (n.Status != OperationalStatus.Up) notes.Add("no link");
-            Console.WriteLine($"{n.Index,-3} {Trunc(n.Name, 28),-28} {Short(n.Status),-6} {n.Address?.ToString() ?? "-",-16} " +
-                              $"{n.Mask?.ToString() ?? "-",-16} {n.Mac,-18} {string.Join("; ", notes)}");
-            Console.WriteLine($"    {n.Description}");
-        }
-    }
-
     /// <summary>
-    /// Resolve --nic (index, IP, or name/description substring); otherwise prompt.
-    /// The last interactive choice is remembered and offered as the default.
+    /// The adapter to offer when none is given: the last one chosen (if still usable), else the first without a
+    /// default gateway (probably not the internet port), else the first usable one. Null if none is usable.
     /// </summary>
-    public static Nic? Select(string? spec, bool interactive = true)
+    public static Nic? DefaultChoice(IReadOnlyList<Nic> all)
     {
-        var all = List();
-        if (!string.IsNullOrWhiteSpace(spec))
-        {
-            var match = Match(all, spec);
-            if (match is null) { Console.Error.WriteLine($"No adapter matches --nic \"{spec}\"."); NicSelector.Print(all); return null; }
-            if (!match.Usable) { Console.Error.WriteLine($"Adapter \"{match.Name}\" is not up or has no IPv4 address."); return null; }
-            return match;
-        }
-
         var usable = all.Where(n => n.Usable).ToList();
-        if (usable.Count == 0)
-        {
-            Console.Error.WriteLine("No network adapter is up with an IPv4 address. Plug in the drive network adapter and try again.");
-            Print(all);
-            return null;
-        }
-        if (!interactive) return usable[0];
-
+        if (usable.Count == 0) return null;
         string? last = null;
         try { if (File.Exists(StateFile)) last = File.ReadAllText(StateFile).Trim(); } catch { /* ignore */ }
-        var def = usable.FirstOrDefault(n => n.Name == last)
-                  ?? usable.FirstOrDefault(n => !n.HasDefaultGateway)
-                  ?? usable[0];
-
-        Console.WriteLine("Select the network adapter the drives are connected to:");
-        Print(all);
-        while (true)
-        {
-            Console.Write($"Adapter # [{def.Index} = {def.Name}]: ");
-            var input = Console.ReadLine();
-            if (input is null) return def;           // stdin closed: take default
-            input = input.Trim();
-            var chosen = input.Length == 0 ? def : Match(all, input);
-            if (chosen is null) { Console.WriteLine("  Not recognised. Enter the # from the list."); continue; }
-            if (!chosen.Usable) { Console.WriteLine("  That adapter is not up or has no IPv4 address."); continue; }
-            if (chosen.HasDefaultGateway)
-            {
-                Console.Write("  This adapter has a default gateway and may be your internet/LAN port. Use it anyway? [y/N]: ");
-                if (!(Console.ReadLine() ?? "").Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) continue;
-            }
-            try { File.WriteAllText(StateFile, chosen.Name); } catch { /* ignore */ }
-            return chosen;
-        }
+        return usable.FirstOrDefault(n => n.Name == last)
+               ?? usable.FirstOrDefault(n => !n.HasDefaultGateway)
+               ?? usable[0];
     }
 
-    private static Nic? Match(List<Nic> all, string spec)
+    /// <summary>Remember an adapter chosen by the operator, to offer it as the default next time.</summary>
+    public static void RememberChoice(Nic nic)
+    {
+        try { File.WriteAllText(StateFile, nic.Name); } catch { /* ignore */ }
+    }
+
+    /// <summary>Find an adapter by the # from List(), its IPv4 address, or its name / part of its name or description.</summary>
+    public static Nic? Match(IReadOnlyList<Nic> all, string spec)
     {
         if (int.TryParse(spec, out var idx)) return all.FirstOrDefault(n => n.Index == idx);
         if (IPAddress.TryParse(spec, out var ip)) return all.FirstOrDefault(n => ip.Equals(n.Address));
@@ -126,7 +83,4 @@ public static class NicSelector
                ?? all.FirstOrDefault(n => n.Name.Contains(spec, StringComparison.OrdinalIgnoreCase)
                                           || n.Description.Contains(spec, StringComparison.OrdinalIgnoreCase));
     }
-
-    private static string Short(OperationalStatus s) => s == OperationalStatus.Up ? "Up" : "Down";
-    private static string Trunc(string s, int n) => s.Length <= n ? s : s[..(n - 1)] + "…";
 }

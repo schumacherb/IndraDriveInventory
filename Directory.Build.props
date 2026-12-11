@@ -1,0 +1,15 @@
+<Project>
+  <!-- Settings shared by every project under this folder (DriveInventory.Core, DriveInventory.Cli). -->
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- EAL ships x64 native libraries (libzmq, OpenSSL) -->
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <Version>0.1.0</Version>
+    <!-- The Rexroth EAL package is a separate download, unzipped into eal\ at the repository root. -->
+    <EalBinDir>$(MSBuildThisFileDirectory)eal\eal4DotNetStandard20\bin\</EalBinDir>
+  </PropertyGroup>
+</Project>

@@ -103,10 +103,11 @@ The build stops with a clear message if it is missing.
 ### 2. Build
 
 ```powershell
-dotnet build src\DriveInventory -c Release
+dotnet build -c Release
 ```
 
-The executable is `src\DriveInventory\bin\Release\net8.0-windows\win-x64\DriveInventory.exe`.
+Run this from the repository root; it builds `DriveInventory.sln` (the Core library and the console app). The
+executable is `src\DriveInventory.Cli\bin\Release\net8.0-windows\win-x64\DriveInventory.exe`.
 
 ### 3. Run
 
@@ -178,7 +179,7 @@ rebooting, from the control panel, or over Sercos. The tool avoids creating conf
 
 ## Tests
 
-All test settings are in `src/DriveInventory/config/tests.json`. Results are `PASS`, `FAIL (reason)` or
+All test settings are in `src/DriveInventory.Core/config/tests.json` (copied to `config\` next to the executable). Results are `PASS`, `FAIL (reason)` or
 `SKIPPED (reason)`.
 
 ### Hands-on tests (read-only)
@@ -223,14 +224,20 @@ every test value and result. Identity fields are configured in `config/identity_
 
 ## Project layout
 
+The drive logic is in a class library, `DriveInventory.Core`, so other programs can use it; the console tool,
+`DriveInventory.Cli`, is built on top of it. Shared build settings (framework, x64, version, EAL path) are in
+`Directory.Build.props`.
+
 | Path | Content |
 |---|---|
-| `src/DriveInventory/Program.cs` | Commands, inventory flow, asset ID handling |
-| `src/DriveInventory/Net/` | Adapter selection; S/IP Identify (flash) |
-| `src/DriveInventory/Drive/` | Browse, IP planning, SetIP with verification, read-only parameter access |
-| `src/DriveInventory/Tests/` | Hands-on and motion tests; `DriveControl.cs` is the only place that writes parameters or starts commands |
-| `src/DriveInventory/Report/` | CSV log and asset ID lookup in earlier results |
-| `src/DriveInventory/config/` | Identity fields, IP rules and test settings |
+| `src/DriveInventory.Core/Net/` | Adapter list and matching; S/IP Identify (flash) |
+| `src/DriveInventory.Core/Drive/` | Browse, IP planning, SetIP with verification, read-only parameter access |
+| `src/DriveInventory.Core/Tests/` | Test settings; `DriveControl.cs` is the only place that writes parameters or starts commands |
+| `src/DriveInventory.Core/Report/` | CSV log and asset ID lookup in earlier results |
+| `src/DriveInventory.Core/config/` | Identity fields, IP rules and test settings |
+| `src/DriveInventory.Cli/Program.cs` | Commands, inventory flow, asset ID handling |
+| `src/DriveInventory.Cli/NicPrompt.cs` | Adapter table and adapter prompt |
+| `src/DriveInventory.Cli/Tests/` | Hands-on and motion tests (operator-guided) |
 
 ## Related projects
 

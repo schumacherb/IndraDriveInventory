@@ -97,14 +97,14 @@ public static class Program
 
     private static int Nics()
     {
-        NicSelector.Print(NicSelector.List());
+        NicPrompt.Print(NicSelector.List());
         return 0;
     }
 
     private static int Discover(Dictionary<string, string> o, out List<FoundDrive> drives, out Nic? nic)
     {
         drives = [];
-        nic = NicSelector.Select(o.GetValueOrDefault("nic"));
+        nic = NicPrompt.Select(o.GetValueOrDefault("nic"));
         if (nic is null) return 1;
         drives = Browse(nic, o);
         return drives.Count == 0 ? 1 : 0;
@@ -233,7 +233,7 @@ public static class Program
         var fields = DriveReader.LoadFields(o.GetValueOrDefault("fields"));
         bool auto = o.ContainsKey("auto");
         if (auto && !o.ContainsKey("nic")) return Fail("--auto needs --nic (the drive adapter), so it never guesses the internet port.", 2);
-        var nic = NicSelector.Select(o.GetValueOrDefault("nic"));
+        var nic = NicPrompt.Select(o.GetValueOrDefault("nic"));
         if (nic is null) return 1;
 
         string operatorName = o.GetValueOrDefault("operator") ?? (auto ? "auto" : Ask("Operator name: "));

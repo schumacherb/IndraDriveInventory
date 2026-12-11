@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Console front end on top of DriveInventory.Core. The executable keeps the name DriveInventory.exe.
+       Shared settings (framework, x64, version, EalBinDir) are in Directory.Build.props at the repository root. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>DriveInventory</AssemblyName>
+    <RootNamespace>DriveInventory</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DriveInventory.Core\DriveInventory.Core.csproj" />
+  </ItemGroup>
+
+</Project>
