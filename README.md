@@ -67,7 +67,7 @@ choose, and the choice is remembered.
 
 | Command | What it does | Writes to drive? |
 |---|---|---|
-| `inventory [--nic N] [--operator NAME] [--gateway G] [--out f.csv] [--yes] [--no-ip] [--no-tests] [--no-motion] [--auto]` | Full run (below) | IPs (after confirm), asset ID, motion test settings |
+| `inventory [--nic N] [--operator NAME] [--gateway G] [--out file.csv\|folder] [--yes] [--no-ip] [--no-tests] [--no-motion] [--auto]` | Full run (below) | IPs (after confirm), asset ID, motion test settings |
 | `motion --ip A [--auto]` | Motion tests on one drive, results printed | Yes |
 | `test --ip A` | Hands-on tests on one drive, results printed | No |
 | `watch --ip A` | Live view: input bits, analog, DC bus, mains, E-Stop input, drive state, diagnosis | No |
@@ -153,8 +153,11 @@ example F2026 after the E-Stop) is cleared with C0500, after asking in an intera
 
 ## Results
 
-By default rows are appended to `Documents\Claude\DriveInventory\results\inventory_results.csv` (change it with
-`--out`). If the column layout changes, a new time-stamped file is started next to it. The columns cover the run
+By default rows are appended to `Documents\DriveInventory\results\inventory_results.csv`. Use `--out` to choose
+another file (`--out D:\runs\week1.csv`) or folder (`--out D:\runs`, which uses `inventory_results.csv` inside it);
+environment variables such as `%USERPROFILE%` are expanded. Earlier asset IDs are looked up in every CSV in that
+same folder, so keep a batch's results together. If the column layout changes, a new time-stamped file is started
+next to the old one. The columns cover the run
 (time, mode, operator, PC, adapter), asset ID, network settings before and after, identity fields, brake setup and
 every test value and result. Identity fields are configured in `config/identity_fields.json` as CSV column → IDN.
 

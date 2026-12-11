@@ -11,15 +11,29 @@ public static class Program
     private static readonly string Version =
         Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0";
 
+    private const string DefaultCsvName = "inventory_results.csv";
+
     private static string DefaultCsv => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Claude", "DriveInventory", "results",
-        "inventory_results.csv");
+        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DriveInventory", "results", DefaultCsvName);
+
+    /// <summary>
+    /// The CSV to append to. --out may be a file ("D:\runs\week1.csv") or a folder ("D:\runs", "D:\runs\"):
+    /// an existing folder, a trailing \ or a name without an extension means a folder, and the default file name
+    /// is used inside it. Environment variables (%USERPROFILE%) are expanded; relative paths are from the current folder.
+    /// </summary>
+    private static string ResolveCsvPath(string? arg)
+    {
+        if (string.IsNullOrWhiteSpace(arg)) return DefaultCsv;
+        var p = Environment.ExpandEnvironmentVariables(arg.Trim().Trim('"'));
+        bool isFolder = p.EndsWith('\\') || p.EndsWith('/') || Directory.Exists(p) || !Path.HasExtension(p);
+        return Path.GetFullPath(isFolder ? Path.Combine(p, DefaultCsvName) : p);
+    }
 
     private static readonly string Usage = $"""
         DriveInventory {Version} - IndraDrive discovery, identification, hands-on and motion tests (Phase 3)
 
         Main command:
-          inventory [--nic N] [--operator NAME] [--gateway G] [--out file.csv] [--yes] [--no-ip] [--no-tests] [--no-motion]
+          inventory [--nic N] [--operator NAME] [--gateway G] [--out file.csv|folder] [--yes] [--no-ip] [--no-tests] [--no-motion]
               Find drives, move them to unique IPs on the adapter's subnet (asks first),
               read identity data, flash each one, run the guided tests (power, digital inputs,
               analog input), then the motion tests (asks first), append one CSV row per drive.
@@ -45,6 +59,8 @@ public static class Program
         --nic accepts the # from 'nics', the adapter's IPv4 address, or part of its name.
         Without --nic you are asked to choose; the choice is remembered as the next default.
         Default CSV: {DefaultCsv}
+        --out takes a CSV file or a folder (then {DefaultCsvName} inside it). Earlier asset IDs are looked up
+        in every CSV in that same folder.
         """;
 
     public static int Main(string[] args)
@@ -265,7 +281,7 @@ public static class Program
         columns.Add("notes");
         bool runTests = !o.ContainsKey("no-tests");
         bool runMotion = !o.ContainsKey("no-motion");
-        var csvPath = o.GetValueOrDefault("out") ?? DefaultCsv;
+        var csvPath = ResolveCsvPath(o.GetValueOrDefault("out"));
         var knownTags = AssetTags.Load(Path.GetDirectoryName(Path.GetFullPath(csvPath))!);   // before a new file is started
         var csv = new CsvLog(csvPath, columns);
 
@@ -567,6 +583,19 @@ public static class Program
         Check("/16 PC: keep last octet in PC's /24 block", pc16, "172.31.254.254", [D("192.168.0.13", "A")], "172.31.254.13");
         Check("/16 PC: drive already on subnet keeps address", pc16, "172.31.254.254", [D("172.31.0.13", "A")], "172.31.0.13");
         Console.WriteLine($"default gateway for 172.31.254.250/16 without one set: {IpPlanner.DefaultGateway(pc16)}");
+
+        void CheckOut(string? arg, string expected)
+        {
+            var got = ResolveCsvPath(arg);
+            bool ok = string.Equals(got, expected, StringComparison.OrdinalIgnoreCase);
+            if (!ok) fails++;
+            Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  --out {arg ?? "(none)"}: {got}{(ok ? "" : "   expected " + expected)}");
+        }
+        CheckOut(null, DefaultCsv);
+        CheckOut(@"D:\runs\week1.csv", @"D:\runs\week1.csv");
+        CheckOut(@"D:\runs\", @"D:\runs\" + DefaultCsvName);
+        CheckOut(@"D:\runs", @"D:\runs\" + DefaultCsvName);
+        CheckOut(@"%TEMP%\x.csv", Path.GetFullPath(Path.Combine(Path.GetTempPath(), "x.csv")));
         return fails == 0 ? 0 : 1;
     }
 
