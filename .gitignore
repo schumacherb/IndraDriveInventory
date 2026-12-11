@@ -1,0 +1,16 @@
+# Build output
+bin/
+obj/
+.vs/
+*.user
+
+# Rexroth EAL / S/IP package: third-party, separately licensed.
+# Unzip eal4DotNetStandard20_*.zip into eal/ locally (see README).
+eal/
+
+# Internal working notes (status, decisions, wishlist) - kept local for now
+DESCRIPTION_OF_OPERATION.md
+
+# Inventory results contain real serial numbers and asset tags
+results/
+*.csv

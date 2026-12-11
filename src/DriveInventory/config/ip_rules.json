@@ -1,0 +1,5 @@
+{
+  "_comment": "IP assignment rules. A drive whose last octet is in avoidLastOctets (factory defaults such as .1) never keeps it and is given the next free address counting up from poolStartLastOctet on the PC adapter's network. All other drives keep their last octet if it is free.",
+  "avoidLastOctets": [ 1 ],
+  "poolStartLastOctet": 101
+}

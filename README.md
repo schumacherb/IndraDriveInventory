@@ -1,0 +1,182 @@
+# DriveInventory
+
+A Windows console tool that finds, re-addresses, identifies and tests Bosch Rexroth **IndraDrive** units over
+Ethernet. It was written to inventory and check a room full of IndraDrive training units, and is built on Rexroth's
+Easy Automation Library (EAL4DotNet, S/IP).
+
+In one run it:
+
+1. Finds every IndraDrive on a chosen network adapter.
+2. Moves the drives to unique IP addresses on the PC's subnet, only after you confirm.
+3. Reads identification data: type codes, serial numbers and operating hours for the drive and motor, plus the
+   brake setup.
+4. Asks for each unit's asset ID and stores it on the drive itself as well as in the results.
+5. Runs guided hands-on tests (power, digital inputs, analog input).
+6. Runs motion tests in easy startup mode (jog, holding brake check, drive-controlled homing, E-Stop).
+7. Appends one row per drive to a CSV file.
+
+An unattended mode (`--auto`) runs every test that needs no operator on a whole batch of drives.
+
+> **Safety:** the motion tests enable the drive and move the axis, and the tool writes parameters to the drive.
+> Use it only on equipment you are responsible for, with the axis free to turn and nobody near it. Provided as is,
+> without warranty (see [LICENSE](LICENSE)).
+
+## Requirements
+
+| Item | Detail |
+|---|---|
+| Drives | IndraDrive Cs HCS01 (basic MPB / advanced MPC), firmware MPx-20 or later. Tested on HCS01.1E-W0006 (MPB) and HCS01.1E-W0009 (MPC) with MSM019A motors. Other IndraDrive types have not been tested. |
+| Protocol | S/IP (Sercos Internet Protocol, UDP/TCP 35021) via Rexroth EAL4DotNet 3.0.2.0 |
+| PC | Windows with the .NET 8 SDK, and an Ethernet adapter dedicated to the drives |
+| Master | None: the drives must not be under Sercos master control (diagnosis A0008 "NRT mode" or A0051 is fine) |
+
+## Getting started
+
+### 1. Get the Rexroth EAL package
+
+EAL is not included in this repository. Obtain `eal4DotNetStandard20_3.0.2.0.zip` from Bosch Rexroth and unzip it
+into `eal\` at the repository root, so that this file exists:
+
+```
+eal\eal4DotNetStandard20\bin\EAL.dll
+```
+
+The build stops with a clear message if it is missing.
+
+### 2. Build
+
+```powershell
+dotnet build src\DriveInventory -c Release
+```
+
+The executable is `src\DriveInventory\bin\Release\net8.0-windows\win-x64\DriveInventory.exe`.
+
+### 3. Run
+
+```powershell
+DriveInventory.exe nics                                # find your drive adapter
+DriveInventory.exe discover --nic "Ethernet 6"         # see which drives answer (read-only)
+DriveInventory.exe inventory --nic "Ethernet 6"        # full interactive run
+DriveInventory.exe inventory --auto --nic "Ethernet 6" # unattended run
+```
+
+`--nic` takes the number from `nics`, the adapter's IPv4 address, or part of its name. Without it you are asked to
+choose, and the choice is remembered.
+
+## Commands
+
+| Command | What it does | Writes to drive? |
+|---|---|---|
+| `inventory [--nic N] [--operator NAME] [--gateway G] [--out f.csv] [--yes] [--no-ip] [--no-tests] [--no-motion] [--auto]` | Full run (below) | IPs (after confirm), asset ID, motion test settings |
+| `motion --ip A [--auto]` | Motion tests on one drive, results printed | Yes |
+| `test --ip A` | Hands-on tests on one drive, results printed | No |
+| `watch --ip A` | Live view: input bits, analog, DC bus, mains, E-Stop input, drive state, diagnosis | No |
+| `nics` | List adapters, flagging ones with a gateway (probably the internet port) | No |
+| `discover [--nic N]` | S/IP browse on one adapter | No |
+| `identify [--nic N] [--mac M]` | Flash a drive's display | No |
+| `setip [--nic N] [--yes]` / `setip --mac M --ip A [--mask] [--gateway]` | Plan and apply IPs / set one drive | Yes (after confirm) |
+| `info --ip A` | Read the identity fields | No |
+| `params --ip A [--grep REGEX] [--values]` | List all drive parameters (S-0-0017) by name | No |
+| `selftest` | Offline checks of the IP planner | No |
+
+## Inventory run
+
+**Interactive** (`inventory`):
+
+1. The operator name is asked for and recorded.
+2. Drives are found by S/IP browse on the chosen adapter, including drives on other subnets.
+3. An IP plan is shown (current and proposed address for each drive). Nothing is written without `y`.
+4. For each drive: communication check and identity read; the drive flashes its display while you confirm or enter
+   its asset ID; then the hands-on tests and, after one more prompt, the motion tests.
+5. One CSV row per drive is appended and a summary is printed.
+
+**Unattended** (`inventory --auto --nic N`): one safety confirmation for the whole batch, then no further questions.
+Before starting, check that every drive has mains or DC bus on, its E-Stop released, its axis free, a unique IP and
+its cable connected. IPs are only changed if you add `--yes`. Per drive, identity and power are read, the motion
+tests M0–M3 run, and the operator-only tests are recorded as `SKIPPED (unattended)`. A drive error left at the end
+is cleared and noted.
+
+### Asset ID
+
+The asset ID is stored on the drive in **S-0-1302.0.3** (Application type: free text, up to 40 bytes, no effect on
+drive function). If the drive already holds one, it is offered; otherwise the most recent ID recorded for that drive
+serial in earlier results is offered; otherwise you type one. New or changed IDs are written to the drive and read
+back. In `--auto` mode the existing ID is used and nothing is written.
+
+## IP addressing
+
+- A drive already on the adapter's subnet with a unique address keeps it; only mask and gateway are corrected.
+- Any other drive keeps its last octet on the PC's network, if that address is free; otherwise it takes the next
+  free address from a pool (`.1` is avoided, the pool starts at `.101`).
+- "Free" is checked live: not the PC, network, broadcast, gateway or another drive's address, and no ARP or ping
+  reply.
+- Mask = the adapter's mask; gateway = the adapter's gateway, or else the last host address (`.254` on a /24).
+- Settings are stored in the drive (persistent). The rules are in `config/ip_rules.json`.
+
+A drive in **F2190** (duplicate IP) ignores all S/IP traffic, so it cannot be fixed over Ethernet: recover it by
+rebooting, from the control panel, or over Sercos. The tool avoids creating conflicts in the first place.
+
+## Tests
+
+All test settings are in `src/DriveInventory/config/tests.json`. Results are `PASS`, `FAIL (reason)` or
+`SKIPPED (reason)`.
+
+### Hands-on tests (read-only)
+
+| Step | Operator action | Recorded | PASS |
+|---|---|---|---|
+| Power | Switch on the mains contactor (converter, `HCS…`) or DC bus (inverter) | DC bus S-0-0380, mains peak S-0-1702.0.1 | Both ≥ 100 V |
+| Digital inputs | Switch inputs 1–7 on, in any order | P-0-0303 bits 0–6 | All seen on |
+| Analog input | + max, then − max, then off | P-0-0210 | ≥ +9 V, ≤ −9 V, \|off\| ≤ 0.5 V |
+
+Each step shows live values; Enter records, S skips. `watch --ip A` shows the raw values, which helps to confirm the
+input-to-bit mapping in `tests.json`.
+
+### Motion tests (write to the drive, the axis moves)
+
+**Setup:** the tool writes the parameters the tests depend on instead of trusting what is in the drive: jog
+velocities (P-0-1206), fixed-value selection (P-0-1214), ramps, homing settings (S-0-0147, S-0-0150, S-0-0052,
+S-0-0041, S-0-0042) and, for drives with a brake, the brake check settings (P-0-0525, P-0-0547, P-0-0548). Only
+values that differ are written, and each change is recorded as `IDN old -> new`.
+
+| Step | How it works | PASS |
+|---|---|---|
+| M0 Easy startup | Starts C4700, waits for power on, then Drive ON so the drive holds at standstill (AF) | Easy startup active, drive in AF |
+| M1 Jog | ±30 rpm for 3 s each way via P-0-1206 elements 1/2 (easy startup ignores S-0-0036) | Travel each way within ±10 % of expected (540°) |
+| M2 Brake check | C2100, only if a holding brake is configured (P-0-0525 bit 2) | P-0-0539 bit 1 |
+| M3 Homing | Clears any existing reference (C1500), then drive-controlled homing (C0600); the axis is left at 0 | Homed and within 1° of 0 |
+| M4 E-Stop | Operator presses the E-Stop while the drive is enabled (skipped with `--auto`) | The drive leaves AF |
+
+**However a run ends** (finished, skipped with S, Ctrl+C or error), the tool sets the velocity selection to 0,
+switches Drive ON off, clears any active command and ends easy startup mode. A drive error left at the end (for
+example F2026 after the E-Stop) is cleared with C0500, after asking in an interactive run.
+
+## Results
+
+By default rows are appended to `Documents\Claude\DriveInventory\results\inventory_results.csv` (change it with
+`--out`). If the column layout changes, a new time-stamped file is started next to it. The columns cover the run
+(time, mode, operator, PC, adapter), asset ID, network settings before and after, identity fields, brake setup and
+every test value and result. Identity fields are configured in `config/identity_fields.json` as CSV column → IDN.
+
+## Project layout
+
+| Path | Content |
+|---|---|
+| `src/DriveInventory/Program.cs` | Commands, inventory flow, asset ID handling |
+| `src/DriveInventory/Net/` | Adapter selection; S/IP Identify (flash) |
+| `src/DriveInventory/Drive/` | Browse, IP planning, SetIP with verification, read-only parameter access |
+| `src/DriveInventory/Tests/` | Hands-on and motion tests; `DriveControl.cs` is the only place that writes parameters or starts commands |
+| `src/DriveInventory/Report/` | CSV log and asset ID lookup in earlier results |
+| `src/DriveInventory/config/` | Identity fields, IP rules and test settings |
+
+## Related projects
+
+- [rduffy190/ctrlx-drive-eng-skill](https://github.com/rduffy190/ctrlx-drive-eng-skill) (MIT): EAL-based CLI for
+  ctrlX DRIVE
+- [philippseith/gosip](https://github.com/philippseith/gosip) (MIT): S/IP in Go
+
+## License
+
+[MIT](LICENSE). This is an independent project, not affiliated with or endorsed by Bosch Rexroth AG. IndraDrive,
+ctrlX and Sercos are trademarks of their respective owners. The Rexroth EAL package has its own license and is not
+redistributed here.

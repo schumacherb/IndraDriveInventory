@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- EAL ships x64 native libraries (libzmq, OpenSSL) -->
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <AssemblyName>DriveInventory</AssemblyName>
+    <RootNamespace>DriveInventory</RootNamespace>
+    <Version>0.1.0</Version>
+    <EalBinDir>$(MSBuildThisFileDirectory)..\..\eal\eal4DotNetStandard20\bin\</EalBinDir>
+  </PropertyGroup>
+
+  <Target Name="CheckEal" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(EalBinDir)EAL.dll')"
+           Text="EAL.dll not found in $(EalBinDir). Unzip eal4DotNetStandard20_*.zip into DriveInventory\eal\." />
+  </Target>
+
+  <ItemGroup>
+    <Reference Include="EAL"><HintPath>$(EalBinDir)EAL.dll</HintPath></Reference>
+    <Reference Include="SiP"><HintPath>$(EalBinDir)SiP.dll</HintPath></Reference>
+    <Reference Include="datalayer"><HintPath>$(EalBinDir)datalayer.dll</HintPath></Reference>
+    <Reference Include="datalayer.fbs"><HintPath>$(EalBinDir)datalayer.fbs.dll</HintPath></Reference>
+    <Reference Include="Google.FlatBuffers"><HintPath>$(EalBinDir)Google.FlatBuffers.dll</HintPath></Reference>
+    <Reference Include="Newtonsoft.Json"><HintPath>$(EalBinDir)Newtonsoft.Json.dll</HintPath></Reference>
+    <!-- Native support libraries EAL loads at runtime -->
+    <None Include="$(EalBinDir)comm_datalayer.dll;$(EalBinDir)libzmq.dll;$(EalBinDir)libcrypto-3-x64.dll;$(EalBinDir)libssl-3-x64.dll"
+          CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="config\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

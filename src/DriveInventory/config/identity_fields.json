@@ -1,0 +1,21 @@
+{
+  "_comment": "Identity data read by 'info' and written as CSV columns by 'inventory'. Column order = CSV order. format 'hours' converts seconds to hours. Changing this list changes the CSV header; the tool then starts a new CSV file instead of mixing headers.",
+  "fields": [
+    { "column": "drive_type_code",        "idn": "S-0-1300.0.4" },
+    { "column": "drive_order_number",     "idn": "S-0-1300.0.11" },
+    { "column": "drive_serial",           "idn": "S-0-1300.0.12" },
+    { "column": "drive_hw_version",       "idn": "S-0-1300.0.8" },
+    { "column": "control_section_type",   "idn": "P-0-1520" },
+    { "column": "firmware",               "idn": "S-0-0030" },
+    { "column": "hours_control_section",  "idn": "P-0-0190", "format": "hours" },
+    { "column": "hours_power_section",    "idn": "P-0-0191", "format": "hours" },
+    { "column": "motor_type_configured",  "idn": "S-0-0141" },
+    { "column": "motor_type_nameplate",   "idn": "S-0-1300.20.4" },
+    { "column": "motor_serial_nameplate", "idn": "S-0-1300.20.12" },
+    { "column": "motor_serial_p2055",     "idn": "P-0-2055" },
+    { "column": "brake_torque_Nm",        "idn": "P-0-0540", "format": "number" },
+    { "column": "brake_torque_nameplate_Nm", "idn": "P-0-3010", "format": "number" },
+    { "column": "brake_control_word",     "idn": "P-0-0525" },
+    { "column": "diagnosis",              "idn": "S-0-0095" }
+  ]
+}

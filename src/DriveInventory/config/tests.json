@@ -1,0 +1,61 @@
+{
+  "_comment": "Phase 2 hands-on tests. Thresholds decide PASS/FAIL; measured values are always recorded. Verify the input bit mapping with 'watch' (flip one switch, see which bit changes).",
+
+  "power": {
+    "dcBusIdn": "S-0-0380",
+    "mainsPeakIdn": "S-0-1702.0.1",
+    "_minimums": "Training units run from 120 V outlets (DC bus ~160 V, mains peak ~158 V); below 100 V is a fail.",
+    "dcBusMinV": 100,
+    "mainsPeakMinV": 100,
+    "_converterPrefixes": "Type codes that take mains directly (operator switches on the mains contactor). Anything else is treated as an inverter (operator switches on the DC bus supply).",
+    "converterPrefixes": [ "HCS" ]
+  },
+
+  "digitalInputs": {
+    "idn": "P-0-0303",
+    "_inputs": "Input number -> bit in P-0-0303 (bit 0 = least significant).",
+    "inputs": [
+      { "name": "1", "bit": 0 },
+      { "name": "2", "bit": 1 },
+      { "name": "3", "bit": 2 },
+      { "name": "4", "bit": 3 },
+      { "name": "5", "bit": 4 },
+      { "name": "6", "bit": 5 },
+      { "name": "7", "bit": 6 }
+    ]
+  },
+
+  "analogInput": {
+    "idn": "P-0-0210",
+    "plusMinV": 9.0,
+    "minusMaxV": -9.0,
+    "zeroToleranceV": 0.5
+  },
+
+  "motion": {
+    "_comment": "Phase 3 (easy startup mode, the axis moves). Order: setup, M0 easy startup, M1 jog, M2 brake check, M3 homing (axis left at 0), M4 E-Stop (operator; skipped with --auto). Keep jogRpm low (<= 100): travel is tracked from the position feedback every 100 ms.",
+    "_setup": "Before the tests these are WRITTEN to the drive (only if different; each change is logged in motion_params_set): jog = P-0-1206 elements 1/2 = +/-jogRpm (easy startup ignores S-0-0036), P-0-1214 direct fixed-value selection, ramps P-0-1201/1203/1211/1213 = rampRadS2, brake check P-0-0525 both directions + load from test, P-0-0548 from 'brake'.",
+    "jogRpm": 30,
+    "jogSeconds": 3,
+    "rampRadS2": 1000,
+    "homing": {
+      "_comment": "Written: S-0-0147 position at reference point, S-0-0150 = 0, S-0-0052 = 0, S-0-0041/S-0-0042 below. An existing reference is cleared (C1500) first. PASS = homed and ends within positionToleranceDeg of 0.",
+      "velocityRpm": 10,
+      "accelerationRadS2": 1000,
+      "positionToleranceDeg": 1
+    },
+    "brake": {
+      "positionWindowDeg": 10,
+      "velocityRpm": 10,
+      "releaseMaxMs": 1000,
+      "lockedMs": 1000
+    },
+    "_jogTolerance": "Jog PASS = travel each way within ±this fraction of jogRpm × 6 × jogSeconds degrees (30 rpm × 3 s = 540 deg, ±10% = 486-594). No operator confirmation.",
+    "jogTolerance": 0.10,
+    "enableTimeoutS": 5,
+    "homingTimeoutS": 30,
+    "brakeTimeoutS": 30,
+    "_estop": "E-Stop PASS = the enabled drive (AF) drops out of operation. The trainer E-Stop only drops the main contactor; this input is just recorded.",
+    "eStopInputIdn": "P-0-0223"
+  }
+}
