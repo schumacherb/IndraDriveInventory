@@ -10,10 +10,12 @@ public sealed class CsvLog
 {
     public string Path { get; }
     private readonly IReadOnlyList<string> _columns;
+    private readonly IOperator _op;
 
-    public CsvLog(string path, IReadOnlyList<string> columns)
+    public CsvLog(string path, IReadOnlyList<string> columns, IOperator op)
     {
         _columns = columns;
+        _op = op;
         var header = Line(columns);
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!);
         if (File.Exists(path))
@@ -24,7 +26,7 @@ public sealed class CsvLog
                 var dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!;
                 var name = System.IO.Path.GetFileNameWithoutExtension(path);
                 path = System.IO.Path.Combine(dir, $"{name}_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
-                Console.WriteLine($"Note: column layout changed; writing to new file {path}");
+                _op.WriteLine($"Note: column layout changed; writing to new file {path}");
             }
         }
         Path = path;
@@ -41,8 +43,7 @@ public sealed class CsvLog
             catch (IOException) when (attempt < 2) { Thread.Sleep(500); }
             catch (IOException)
             {
-                Console.Write($"Cannot write {Path} (open in Excel?). Close it and press Enter to retry: ");
-                Console.ReadLine();
+                _op.Ask($"Cannot write {Path} (open in Excel?). Close it and press Enter to retry: ");
                 attempt = -1;
             }
         }

@@ -11,6 +11,9 @@ public static class Program
     private static readonly string Version =
         Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0";
 
+    /// <summary>Operator interaction for the Core classes (tests, CSV, SetIP): the console.</summary>
+    private static readonly ConsoleOperator Op = new();
+
     private const string DefaultCsvName = "inventory_results.csv";
 
     private static string DefaultCsv => Path.Combine(
@@ -174,7 +177,7 @@ public static class Program
                 !Ask($"Write {plan.Ip} / {plan.Mask} / gw {plan.Gateway} to {d.Mac} (stored permanently)? [y/N]: ")
                     .StartsWith("y", StringComparison.OrdinalIgnoreCase))
             { Console.WriteLine("Cancelled; nothing written."); return 1; }
-            var r = IpSetter.ApplyAndVerify(nic, [plan], Timeout(o));
+            var r = IpSetter.ApplyAndVerify(nic, [plan], Timeout(o), Op);
             Console.WriteLine($"  {d.Mac}: {r[d]}");
             return r[d] is "changed" ? 0 : 1;
         }
@@ -283,7 +286,7 @@ public static class Program
         bool runMotion = !o.ContainsKey("no-motion");
         var csvPath = ResolveCsvPath(o.GetValueOrDefault("out"));
         var knownTags = AssetTags.Load(Path.GetDirectoryName(Path.GetFullPath(csvPath))!);   // before a new file is started
-        var csv = new CsvLog(csvPath, columns);
+        var csv = new CsvLog(csvPath, columns, Op);
 
         int ok = 0;
         foreach (var d0 in before)
@@ -348,19 +351,19 @@ public static class Program
 
                     // Phase 2: operator-guided tests on this drive (unattended: power reading only)
                     if (auto && runTests && row["comm_check"] == "OK")
-                        foreach (var kv in new HandsOnTests(drive, testCfg, row.GetValueOrDefault("drive_type_code") ?? "").RunUnattended())
+                        foreach (var kv in new HandsOnTests(drive, testCfg, row.GetValueOrDefault("drive_type_code") ?? "", Op).RunUnattended())
                             row[kv.Key] = kv.Value;
                     else if (runTests && row["comm_check"] == "OK")
                     {
                         var ans = Ask("\n  Run the hands-on tests (power, digital inputs, analog input) on this drive now? [Y/n]: ");
                         if (!ans.StartsWith("n", StringComparison.OrdinalIgnoreCase))
-                            foreach (var kv in new HandsOnTests(drive, testCfg, row.GetValueOrDefault("drive_type_code") ?? "").RunAll())
+                            foreach (var kv in new HandsOnTests(drive, testCfg, row.GetValueOrDefault("drive_type_code") ?? "", Op).RunAll())
                                 row[kv.Key] = kv.Value;
                     }
 
                     // Phase 3: motion tests in easy startup mode (MotionTests shows the safety notes and asks first)
                     if (runMotion && row["comm_check"] == "OK")
-                        foreach (var kv in new MotionTests(drive, testCfg, testCfg.IsConverter(row.GetValueOrDefault("drive_type_code") ?? ""), unattended: auto).RunAll())
+                        foreach (var kv in new MotionTests(drive, testCfg, testCfg.IsConverter(row.GetValueOrDefault("drive_type_code") ?? ""), Op, unattended: auto).RunAll())
                             row[kv.Key] = kv.Value;
                 }
                 catch (Exception ex)
@@ -465,7 +468,7 @@ public static class Program
         using var drive = new DriveReader(ip);
         var type = drive.ReadText("S-0-1300.0.4");
         Console.WriteLine($"Drive {ip}: {type}");
-        var r = new HandsOnTests(drive, cfg, type).RunAll();
+        var r = new HandsOnTests(drive, cfg, type, Op).RunAll();
         Console.WriteLine("\nResults:");
         foreach (var c in cfg.Columns()) Console.WriteLine($"  {c,-22} {r.GetValueOrDefault(c)}");
         return 0;
@@ -479,7 +482,7 @@ public static class Program
         using var drive = new DriveReader(ip);
         var type = drive.ReadText("S-0-1300.0.4");
         Console.WriteLine($"Drive {ip}: {type}   {drive.ReadText("S-0-0095")}");
-        var r = new MotionTests(drive, cfg, cfg.IsConverter(type), unattended: o.ContainsKey("auto")).RunAll();
+        var r = new MotionTests(drive, cfg, cfg.IsConverter(type), Op, unattended: o.ContainsKey("auto")).RunAll();
         Console.WriteLine("\nResults:");
         foreach (var c in MotionTests.Columns()) Console.WriteLine($"  {c,-20} {r.GetValueOrDefault(c)}");
         return 0;
@@ -492,7 +495,7 @@ public static class Program
         var cfg = TestConfig.Load(o.GetValueOrDefault("tests"));
         using var drive = new DriveReader(ip);
         Console.WriteLine($"Watching {ip}. Bits of {cfg.DigitalInputs.Idn} shown with bit 0 on the RIGHT. Press Enter to stop.");
-        Live.Run(() =>
+        Op.Live(() =>
         {
             var bits = drive.ReadBits(cfg.DigitalInputs.Idn);
             var b = bits is null ? "n/a" : Convert.ToString(bits.Value & 0xFFFF, 2).PadLeft(16, '0');
@@ -524,7 +527,7 @@ public static class Program
             var ans = Ask($"\nWrite these settings to {plans.Count(p => p.Action == IpAction.Change)} drive(s) (stored permanently)? [y/N]: ");
             if (!ans.StartsWith("y", StringComparison.OrdinalIgnoreCase)) { Console.WriteLine("Cancelled; nothing written."); return null; }
         }
-        var result = IpSetter.ApplyAndVerify(nic, plans, Timeout(o));
+        var result = IpSetter.ApplyAndVerify(nic, plans, Timeout(o), Op);
         Console.WriteLine("\nResult:");
         foreach (var p in plans) Console.WriteLine($"  {p.Drive.Mac,-18} {result[p.Drive]}");
         return result;

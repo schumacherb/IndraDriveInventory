@@ -232,12 +232,13 @@ The drive logic is in a class library, `DriveInventory.Core`, so other programs 
 |---|---|
 | `src/DriveInventory.Core/Net/` | Adapter list and matching; S/IP Identify (flash) |
 | `src/DriveInventory.Core/Drive/` | Browse, IP planning, SetIP with verification, read-only parameter access |
-| `src/DriveInventory.Core/Tests/` | Test settings; `DriveControl.cs` is the only place that writes parameters or starts commands |
+| `src/DriveInventory.Core/Tests/` | Hands-on and motion tests, test settings; `DriveControl.cs` is the only place that writes parameters or starts commands |
 | `src/DriveInventory.Core/Report/` | CSV log and asset ID lookup in earlier results |
+| `src/DriveInventory.Core/IOperator.cs` | Operator interaction used by Core: messages, questions, live values, stop request |
 | `src/DriveInventory.Core/config/` | Identity fields, IP rules and test settings |
 | `src/DriveInventory.Cli/Program.cs` | Commands, inventory flow, asset ID handling |
+| `src/DriveInventory.Cli/ConsoleOperator.cs` | `IOperator` on the console: prompts, live status line, Ctrl+C |
 | `src/DriveInventory.Cli/NicPrompt.cs` | Adapter table and adapter prompt |
-| `src/DriveInventory.Cli/Tests/` | Hands-on and motion tests (operator-guided) |
 
 ## Related projects
 
