@@ -18,6 +18,15 @@ public sealed record Nic(
 {
     public bool Usable => Status == OperationalStatus.Up && Address is not null && Mask is not null;
     public bool IsLinkLocal => Address is not null && Address.GetAddressBytes() is [169, 254, ..];
+
+    /// <summary>True if this IPv4 address is on the adapter's subnet.</summary>
+    public bool IsOnSubnet(string ip)
+    {
+        if (!IPAddress.TryParse(ip, out var a) || Address is null || Mask is null) return false;
+        var x = a.GetAddressBytes(); var y = Address.GetAddressBytes(); var m = Mask.GetAddressBytes();
+        for (int i = 0; i < 4; i++) if ((x[i] & m[i]) != (y[i] & m[i])) return false;
+        return true;
+    }
 }
 
 /// <summary>Adapter list and matching, with no operator interaction (the console prompt is in the CLI).</summary>

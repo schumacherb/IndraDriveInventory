@@ -1,5 +1,6 @@
 using System.Reflection;
 using DriveInventory.Drive;
+using DriveInventory.Inventory;
 using DriveInventory.Net;
 using DriveInventory.Report;
 using DriveInventory.Tests;
@@ -13,24 +14,6 @@ public static class Program
 
     /// <summary>Operator interaction for the Core classes (tests, CSV, SetIP): the console.</summary>
     private static readonly ConsoleOperator Op = new();
-
-    private const string DefaultCsvName = "inventory_results.csv";
-
-    private static string DefaultCsv => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DriveInventory", "results", DefaultCsvName);
-
-    /// <summary>
-    /// The CSV to append to. --out may be a file ("D:\runs\week1.csv") or a folder ("D:\runs", "D:\runs\"):
-    /// an existing folder, a trailing \ or a name without an extension means a folder, and the default file name
-    /// is used inside it. Environment variables (%USERPROFILE%) are expanded; relative paths are from the current folder.
-    /// </summary>
-    private static string ResolveCsvPath(string? arg)
-    {
-        if (string.IsNullOrWhiteSpace(arg)) return DefaultCsv;
-        var p = Environment.ExpandEnvironmentVariables(arg.Trim().Trim('"'));
-        bool isFolder = p.EndsWith('\\') || p.EndsWith('/') || Directory.Exists(p) || !Path.HasExtension(p);
-        return Path.GetFullPath(isFolder ? Path.Combine(p, DefaultCsvName) : p);
-    }
 
     private static readonly string Usage = $"""
         DriveInventory {Version} - IndraDrive discovery, identification, hands-on and motion tests (Phase 3)
@@ -61,8 +44,8 @@ public static class Program
 
         --nic accepts the # from 'nics', the adapter's IPv4 address, or part of its name.
         Without --nic you are asked to choose; the choice is remembered as the next default.
-        Default CSV: {DefaultCsv}
-        --out takes a CSV file or a folder (then {DefaultCsvName} inside it). Earlier asset IDs are looked up
+        Default CSV: {CsvLog.DefaultPath}
+        --out takes a CSV file or a folder (then {CsvLog.DefaultFileName} inside it). Earlier asset IDs are looked up
         in every CSV in that same folder.
         """;
 
@@ -109,34 +92,8 @@ public static class Program
         drives = [];
         nic = NicPrompt.Select(o.GetValueOrDefault("nic"));
         if (nic is null) return 1;
-        drives = Browse(nic, o);
+        drives = NetworkSetup.Browse(nic, Timeout(o), Op);
         return drives.Count == 0 ? 1 : 0;
-    }
-
-    private static List<FoundDrive> Browse(Nic nic, Dictionary<string, string> o)
-    {
-        int timeout = Timeout(o);
-        Console.WriteLine($"\nBrowsing on {nic.Name} ({nic.Address}/{nic.Mask}) for {timeout} ms ...");
-        var drives = Discovery.Browse(nic, timeout);
-        if (drives.Count == 0)
-        {
-            Console.WriteLine("No S/IP devices answered. Check cabling, link LEDs, and that the drive has finished booting.");
-            return drives;
-        }
-        PrintDrives(nic, drives);
-        return drives;
-    }
-
-    private static void PrintDrives(Nic nic, List<FoundDrive> drives)
-    {
-        Console.WriteLine($"\nFound {drives.Count} device(s):");
-        Console.WriteLine($"{"#",-3} {"IP",-16} {"Subnet",-16} {"Gateway",-16} {"MAC",-18} {"Same subnet",-11} Name");
-        for (int i = 0; i < drives.Count; i++)
-        {
-            var d = drives[i];
-            string same = SameSubnet(nic, d.Ip) ? "yes" : "NO";
-            Console.WriteLine($"{i + 1,-3} {d.Ip,-16} {d.Subnet,-16} {d.Gateway,-16} {d.Mac,-18} {same,-11} {d.DisplayName}".TrimEnd());
-        }
     }
 
     private static int Identify(Dictionary<string, string> o)
@@ -182,7 +139,8 @@ public static class Program
             return r[d] is "changed" ? 0 : 1;
         }
 
-        var results = PlanAndApplyIps(nic, drives, o);
+        var results = NetworkSetup.PlanAndApplyIps(nic, drives, o.GetValueOrDefault("gateway"), o.GetValueOrDefault("ip-rules"),
+            o.ContainsKey("yes"), Timeout(o), Op);
         return results is null || results.Values.Any(v => v is not ("changed" or "unchanged")) ? 1 : 0;
     }
 
@@ -233,232 +191,30 @@ public static class Program
 
     private static int Inventory(Dictionary<string, string> o)
     {
-        var fields = DriveReader.LoadFields(o.GetValueOrDefault("fields"));
         bool auto = o.ContainsKey("auto");
+        var run = new InventoryRun(new InventoryOptions
+        {
+            Auto = auto,
+            OperatorName = o.GetValueOrDefault("operator"),
+            AssumeYes = o.ContainsKey("yes"),
+            SkipIp = o.ContainsKey("no-ip"),
+            SkipTests = o.ContainsKey("no-tests"),
+            SkipMotion = o.ContainsKey("no-motion"),
+            Gateway = o.GetValueOrDefault("gateway"),
+            BrowseTimeoutMs = Timeout(o),
+            Output = o.GetValueOrDefault("out"),
+            ToolVersion = Version,
+            FieldsPath = o.GetValueOrDefault("fields"),
+            TestsPath = o.GetValueOrDefault("tests"),
+            IpRulesPath = o.GetValueOrDefault("ip-rules"),
+        }, Op);
         if (auto && !o.ContainsKey("nic")) return Fail("--auto needs --nic (the drive adapter), so it never guesses the internet port.", 2);
         var nic = NicPrompt.Select(o.GetValueOrDefault("nic"));
         if (nic is null) return 1;
-
-        string operatorName = o.GetValueOrDefault("operator") ?? (auto ? "auto" : Ask("Operator name: "));
-        string runId = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-        if (auto)
-            Console.WriteLine("UNATTENDED RUN (--auto): no operator steps. Mains/DC bus must be ON for every drive, axes free to turn.\n" +
-                              "Per drive: identity, power reading, motion tests (jog, brake check, homing to 0). Switch, analog and E-Stop tests are skipped.");
-
-        var before = Browse(nic, o);
-        if (before.Count == 0) return 1;
-
-        // 1-2: unique IPs on this subnet (an unattended run only changes IPs with --yes)
-        Dictionary<FoundDrive, string>? ipResult = null;
-        if (auto && !o.ContainsKey("yes") && !o.ContainsKey("no-ip"))
-            Console.WriteLine("\nIP addresses are not changed in an unattended run (add --yes to allow it).");
-        else if (!o.ContainsKey("no-ip"))
-        {
-            ipResult = PlanAndApplyIps(nic, before, o);
-            if (ipResult is null) return 1;    // operator declined
-        }
-        var after = ipResult is null ? before : Discovery.Browse(nic, Timeout(o));
-
-        // Unattended: one safety confirmation for the whole batch, then no questions until the end.
-        if (auto && !o.ContainsKey("no-motion"))
-        {
-            Console.WriteLine($"\n  The motion tests will run on all {after.Count} drive(s) above, one after another, with NO further questions:");
-            Console.WriteLine("  jog forward/back, holding brake check, homing to 0. Before you start, make sure that for EVERY drive");
-            Console.WriteLine("  the mains contactor / DC bus is ON, the E-Stop is released, the axis is free to turn and nobody is near it.");
-            var go = Ask("  Start the unattended run now? The axes will move. [y/N]: ");
-            if (!go.StartsWith("y", StringComparison.OrdinalIgnoreCase)) { Console.WriteLine("Cancelled; nothing tested."); return 1; }
-        }
-
-        var columns = new List<string>
-        {
-            "timestamp", "run_id", "run_mode", "operator", "pc", "tool_version", "adapter",
-            "asset_tag", "asset_tag_source", "mac", "node_id",
-            "ip_before", "mask_before", "gateway_before",
-            "ip", "mask", "gateway", "ip_change", "comm_check",
-        };
-        columns.AddRange(fields.Select(f => f.Column));
-        columns.Add("brake_configured");
-        var testCfg = TestConfig.Load(o.GetValueOrDefault("tests"));
-        columns.AddRange(testCfg.Columns());
-        columns.AddRange(MotionTests.Columns());
-        columns.Add("notes");
-        bool runTests = !o.ContainsKey("no-tests");
-        bool runMotion = !o.ContainsKey("no-motion");
-        var csvPath = ResolveCsvPath(o.GetValueOrDefault("out"));
-        var knownTags = AssetTags.Load(Path.GetDirectoryName(Path.GetFullPath(csvPath))!);   // before a new file is started
-        var csv = new CsvLog(csvPath, columns, Op);
-
-        int ok = 0;
-        foreach (var d0 in before)
-        {
-            var d = after.FirstOrDefault(a => a.Mac == d0.Mac) ?? d0;
-            Console.WriteLine($"\n=== Drive {d.Mac}  ({d.Ip}) ===");
-            var row = new Dictionary<string, string?>
-            {
-                ["timestamp"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
-                ["run_id"] = runId,
-                ["run_mode"] = auto ? "auto" : "interactive",
-                ["operator"] = operatorName,
-                ["pc"] = Environment.MachineName,
-                ["tool_version"] = Version,
-                ["adapter"] = $"{nic.Name} {nic.Address}/{nic.Mask}",
-                ["mac"] = d.Mac,
-                ["node_id"] = d.NodeId,
-                ["ip_before"] = d0.Ip, ["mask_before"] = d0.Subnet, ["gateway_before"] = d0.Gateway,
-                ["ip"] = d.Ip, ["mask"] = d.Subnet, ["gateway"] = d.Gateway,
-                ["ip_change"] = ipResult?.GetValueOrDefault(d0) ?? "skipped",
-            };
-            var notes = new List<string>();
-
-            // 3: communication check + 5: identity
-            if (!SameSubnet(nic, d.Ip))
-            {
-                row["comm_check"] = "FAIL: not on adapter subnet";
-                notes.Add("identity not read");
-            }
-            else
-            {
-                try
-                {
-                    using var drive = new DriveReader(d.Ip);
-                    row["comm_check"] = drive.IsConnected ? "OK" : "FAIL: not connected";
-                    foreach (var f in fields)
-                    {
-                        var p = drive.Read(f.Idn);
-                        row[f.Column] = DriveReader.CsvValue(f, p);
-                        if (p.Error is not null) notes.Add($"{f.Idn}: {p.Error}");
-                    }
-                    PrintIdentity(row, fields, notes);
-                    // Asset ID: stored on the drive in S-0-1302.0.3 (Application type); earlier results as fallback.
-                    var driveTag = ReadDriveTag(drive);
-                    var csvTag = knownTags.Find(row.GetValueOrDefault("drive_serial"));
-                    var (candidate, source) = driveTag is not null ? (driveTag, "drive")
-                                            : csvTag is not null ? (csvTag, "earlier results") : ((string?)null, "");
-                    if (auto)
-                    {
-                        // unattended: trust what is on record, never write
-                        row["asset_tag"] = candidate ?? "";
-                        row["asset_tag_source"] = candidate is null ? "none" : source;
-                        Console.WriteLine($"  {"asset_tag",-24} {(candidate is null ? "(none on drive or on record)" : $"{candidate}  (from {source})")}");
-                    }
-                    else
-                    {
-                        AskLabel(nic, d, row, candidate, source);
-                        var tag = row.GetValueOrDefault("asset_tag") ?? "";
-                        row["asset_tag_source"] = tag.Length == 0 ? "none" : tag == candidate ? source : "operator";
-                        if (tag.Length > 0 && tag != driveTag) StoreDriveTag(drive, tag, row, notes);
-                    }
-
-                    // Phase 2: operator-guided tests on this drive (unattended: power reading only)
-                    if (auto && runTests && row["comm_check"] == "OK")
-                        foreach (var kv in new HandsOnTests(drive, testCfg, row.GetValueOrDefault("drive_type_code") ?? "", Op).RunUnattended())
-                            row[kv.Key] = kv.Value;
-                    else if (runTests && row["comm_check"] == "OK")
-                    {
-                        var ans = Ask("\n  Run the hands-on tests (power, digital inputs, analog input) on this drive now? [Y/n]: ");
-                        if (!ans.StartsWith("n", StringComparison.OrdinalIgnoreCase))
-                            foreach (var kv in new HandsOnTests(drive, testCfg, row.GetValueOrDefault("drive_type_code") ?? "", Op).RunAll())
-                                row[kv.Key] = kv.Value;
-                    }
-
-                    // Phase 3: motion tests in easy startup mode (MotionTests shows the safety notes and asks first)
-                    if (runMotion && row["comm_check"] == "OK")
-                        foreach (var kv in new MotionTests(drive, testCfg, testCfg.IsConverter(row.GetValueOrDefault("drive_type_code") ?? ""), Op, unattended: auto).RunAll())
-                            row[kv.Key] = kv.Value;
-                }
-                catch (Exception ex)
-                {
-                    if (!row.ContainsKey("comm_check")) row["comm_check"] = "FAIL: " + ex.Message;
-                    notes.Add("error: " + ex.Message);
-                }
-            }
-            if (row.GetValueOrDefault("comm_check") is null or "" || !row["comm_check"]!.StartsWith("OK"))
-            {
-                Console.WriteLine($"  Comm check: {row.GetValueOrDefault("comm_check")}");
-                if (!row.ContainsKey("asset_tag") && !auto)
-                {
-                    var t = knownTags.Find(row.GetValueOrDefault("drive_serial"));
-                    AskLabel(nic, d, row, t, "earlier results");
-                }
-            }
-
-            row["notes"] = string.Join("; ", notes);
-            csv.Append(row);
-            if (row["comm_check"] == "OK") ok++;
-        }
-
-        Console.WriteLine($"\n{ok}/{before.Count} drive(s) OK. Results appended to {csv.Path}");
-        return ok == before.Count ? 0 : 1;
+        return run.Run(nic).AllOk ? 0 : 1;
     }
 
-    private static void PrintIdentity(Dictionary<string, string?> row, List<IdentityField> fields, List<string> notes)
-    {
-        Console.WriteLine($"  Comm check: {row["comm_check"]}");
-        foreach (var f in fields.Where(f => !string.IsNullOrEmpty(row.GetValueOrDefault(f.Column))))
-            Console.WriteLine($"  {f.Column,-24} {row[f.Column]}");
-        row["brake_configured"] = BrakeConfigured(row);
-        if (row["brake_configured"] is { Length: > 0 } bc) Console.WriteLine($"  {"brake_configured",-24} {bc}");
-        if (row.GetValueOrDefault("motor_type_configured") is { Length: > 0 } cfg
-            && row.GetValueOrDefault("motor_type_nameplate") is { Length: > 0 } np && cfg != np)
-        {
-            notes.Add("configured motor type differs from motor nameplate");
-            Console.WriteLine("  NOTE: configured motor type (S-0-0141) differs from the motor nameplate.");
-        }
-    }
-
-    /// <summary>Flash the drive until Enter so the operator can find it, and record their label for it.</summary>
-    private static void AskLabel(Nic nic, FoundDrive d, Dictionary<string, string?> row, string? candidate, string source = "")
-    {
-        using (SipUdp.IdentifyUntilStopped(nic, d.NodeIdBytes, out bool ack))
-        {
-            Console.WriteLine();
-            Console.WriteLine(ack
-                ? $"  >> The drive with serial {row.GetValueOrDefault("drive_serial") ?? d.Mac} is now FLASHING its display."
-                : "  >> Identify was not acknowledged; the drive may not flash.");
-            Console.WriteLine("     It keeps flashing until you press Enter.");
-            if (candidate is null)
-            {
-                Console.WriteLine("     If you mark your units (e.g. an inventory sticker, trainer number or \"Bench 3, left\"),");
-                Console.WriteLine($"     type that asset ID now. It is saved in the CSV and stored on the drive ({DriveTagIdn}, max {DriveTagMaxBytes} bytes).");
-                row["asset_tag"] = Ask("     Asset ID for this unit (or just Enter to skip): ");
-            }
-            else
-            {
-                Console.WriteLine($"     Asset ID from {source}: \"{candidate}\"");
-                var a = Ask("     Enter accepts it, or type a different asset ID: ");
-                row["asset_tag"] = a.Length == 0 ? candidate : a;
-            }
-        }
-    }
-
-    private const string DriveTagIdn = "S-0-1302.0.3";   // Application type: free text, stored, no effect on function
-    private const int DriveTagMaxBytes = 40;
-
-    /// <summary>Asset ID stored on the drive, or null if unset ("default"), empty or unreadable.</summary>
-    private static string? ReadDriveTag(DriveReader drive)
-    {
-        var p = drive.Read(DriveTagIdn);
-        var v = p.Error is null ? p.Value?.Trim() : null;
-        return string.IsNullOrEmpty(v) || v.Equals("default", StringComparison.OrdinalIgnoreCase) ? null : v;
-    }
-
-    /// <summary>Write the asset ID to S-0-1302.0.3 (operator-entered or accepted ID that differs from the drive).</summary>
-    private static void StoreDriveTag(DriveReader drive, string tag, Dictionary<string, string?> row, List<string> notes)
-    {
-        if (System.Text.Encoding.UTF8.GetByteCount(tag) > DriveTagMaxBytes)
-        {
-            notes.Add($"asset ID not stored on drive: longer than {DriveTagMaxBytes} bytes");
-            Console.WriteLine($"     Not stored on the drive: longer than {DriveTagMaxBytes} bytes (CSV only).");
-            return;
-        }
-        var err = new DriveControl(drive).WriteText(DriveTagIdn, tag);
-        if (err is null) Console.WriteLine($"     Stored on the drive ({DriveTagIdn}).");
-        else
-        {
-            notes.Add($"asset ID not stored on drive: {err}");
-            Console.WriteLine($"     Could not store it on the drive: {err}");
-        }
-    }
+    // ---------------------------------------------------------------- tests on one drive
 
     /// <summary>Run the hands-on tests against one drive and print the results (no CSV).</summary>
     private static int Test(Dictionary<string, string> o)
@@ -506,44 +262,7 @@ public static class Program
         return 0;
     }
 
-    /// <summary>Show the IP plan, ask for confirmation (unless --yes), apply, verify. null = declined.</summary>
-    private static Dictionary<FoundDrive, string>? PlanAndApplyIps(Nic nic, List<FoundDrive> drives, Dictionary<string, string> o)
-    {
-        var rules = IpRules.Load(o.GetValueOrDefault("ip-rules"));
-        Console.WriteLine($"\nChecking which addresses are free (avoid .{string.Join(", .", rules.AvoidLastOctets)}; pool from .{rules.PoolStartLastOctet}) ...");
-        var plans = IpPlanner.Plan(nic, drives, o.GetValueOrDefault("gateway"), rules);
-        Console.WriteLine($"\nIP plan for adapter subnet {nic.Address}/{nic.Mask}:");
-        Console.WriteLine($"  {"MAC",-18} {"Now",-16} {"New IP",-16} {"Mask",-16} {"Gateway",-16} Reason");
-        foreach (var p in plans)
-            Console.WriteLine($"  {p.Drive.Mac,-18} {p.Drive.Ip,-16} {(p.Action == IpAction.Change ? p.Ip : "(same)"),-16} {p.Mask,-16} {p.Gateway,-16} {p.Reason}");
-
-        if (plans.All(p => p.Action == IpAction.NoChange))
-        {
-            Console.WriteLine("  Nothing to change.");
-            return plans.ToDictionary(p => p.Drive, _ => "unchanged");
-        }
-        if (!o.ContainsKey("yes"))
-        {
-            var ans = Ask($"\nWrite these settings to {plans.Count(p => p.Action == IpAction.Change)} drive(s) (stored permanently)? [y/N]: ");
-            if (!ans.StartsWith("y", StringComparison.OrdinalIgnoreCase)) { Console.WriteLine("Cancelled; nothing written."); return null; }
-        }
-        var result = IpSetter.ApplyAndVerify(nic, plans, Timeout(o), Op);
-        Console.WriteLine("\nResult:");
-        foreach (var p in plans) Console.WriteLine($"  {p.Drive.Mac,-18} {result[p.Drive]}");
-        return result;
-    }
-
     // ---------------------------------------------------------------- helpers
-
-    /// <summary>
-    /// "yes"/"no" from P-0-0525 bit 2 "Holding brake available" (the drive's own brake setting, also used by the
-    /// motion tests to skip the brake check); "" if unreadable. Note P-0-0540 brake torque can be non-zero without a brake.
-    /// </summary>
-    private static string BrakeConfigured(Dictionary<string, string?> row)
-    {
-        var bits = DriveReader.ParseBits(row.GetValueOrDefault("brake_control_word"));
-        return bits is null ? "" : ((bits.Value >> 2) & 1) == 1 ? "yes" : "no";
-    }
 
     /// <summary>Drive state from S-0-0135 bits 15/14 (bb / Ab / AF), with +ERROR if bit 13 is set.</summary>
     private static string State(uint? sw) => sw is null ? "state n/a"
@@ -589,15 +308,15 @@ public static class Program
 
         void CheckOut(string? arg, string expected)
         {
-            var got = ResolveCsvPath(arg);
+            var got = CsvLog.ResolvePath(arg);
             bool ok = string.Equals(got, expected, StringComparison.OrdinalIgnoreCase);
             if (!ok) fails++;
             Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  --out {arg ?? "(none)"}: {got}{(ok ? "" : "   expected " + expected)}");
         }
-        CheckOut(null, DefaultCsv);
+        CheckOut(null, CsvLog.DefaultPath);
         CheckOut(@"D:\runs\week1.csv", @"D:\runs\week1.csv");
-        CheckOut(@"D:\runs\", @"D:\runs\" + DefaultCsvName);
-        CheckOut(@"D:\runs", @"D:\runs\" + DefaultCsvName);
+        CheckOut(@"D:\runs\", @"D:\runs\" + CsvLog.DefaultFileName);
+        CheckOut(@"D:\runs", @"D:\runs\" + CsvLog.DefaultFileName);
         CheckOut(@"%TEMP%\x.csv", Path.GetFullPath(Path.Combine(Path.GetTempPath(), "x.csv")));
 
         // CSV file handling, in a temporary folder that is deleted afterwards.
@@ -605,7 +324,7 @@ public static class Program
         {
             var dir = Path.Combine(Path.GetTempPath(), "DriveInventory_selftest_" + Guid.NewGuid().ToString("N"));
             bool ok;
-            try { Directory.CreateDirectory(dir); ok = run(Path.Combine(dir, DefaultCsvName)); }
+            try { Directory.CreateDirectory(dir); ok = run(Path.Combine(dir, CsvLog.DefaultFileName)); }
             catch (Exception ex) { ok = false; Console.WriteLine($"      {ex.GetType().Name}: {ex.Message}"); }
             finally { try { Directory.Delete(dir, true); } catch { /* ignore */ } }
             if (!ok) fails++;
@@ -648,14 +367,6 @@ public static class Program
     {
         Console.Write(prompt);
         return (Console.ReadLine() ?? "").Trim();
-    }
-
-    private static bool SameSubnet(Nic nic, string ip)
-    {
-        if (!System.Net.IPAddress.TryParse(ip, out var a) || nic.Address is null || nic.Mask is null) return false;
-        var x = a.GetAddressBytes(); var y = nic.Address.GetAddressBytes(); var m = nic.Mask.GetAddressBytes();
-        for (int i = 0; i < 4; i++) if ((x[i] & m[i]) != (y[i] & m[i])) return false;
-        return true;
     }
 
     private static Dictionary<string, string> ParseOptions(string[] a)

@@ -10,6 +10,25 @@ namespace DriveInventory.Report;
 /// </summary>
 public sealed class CsvLog
 {
+    public const string DefaultFileName = "inventory_results.csv";
+
+    public static string DefaultPath => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "DriveInventory", "results", DefaultFileName);
+
+    /// <summary>
+    /// The CSV to append to. The argument (--out) may be a file ("D:\runs\week1.csv") or a folder ("D:\runs", "D:\runs\"):
+    /// an existing folder, a trailing \ or a name without an extension means a folder, and the default file name
+    /// is used inside it. Environment variables (%USERPROFILE%) are expanded; relative paths are from the current folder.
+    /// Null or empty: <see cref="DefaultPath"/>.
+    /// </summary>
+    public static string ResolvePath(string? arg)
+    {
+        if (string.IsNullOrWhiteSpace(arg)) return DefaultPath;
+        var p = Environment.ExpandEnvironmentVariables(arg.Trim().Trim('"'));
+        bool isFolder = p.EndsWith('\\') || p.EndsWith('/') || Directory.Exists(p) || !System.IO.Path.HasExtension(p);
+        return System.IO.Path.GetFullPath(isFolder ? System.IO.Path.Combine(p, DefaultFileName) : p);
+    }
+
     public string Path { get; }
     private readonly IReadOnlyList<string> _columns;
     private readonly IOperator _op;
