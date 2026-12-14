@@ -599,6 +599,45 @@ public static class Program
         CheckOut(@"D:\runs\", @"D:\runs\" + DefaultCsvName);
         CheckOut(@"D:\runs", @"D:\runs\" + DefaultCsvName);
         CheckOut(@"%TEMP%\x.csv", Path.GetFullPath(Path.Combine(Path.GetTempPath(), "x.csv")));
+
+        // CSV file handling, in a temporary folder that is deleted afterwards.
+        void CheckCsv(string name, Func<string, bool> run)
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "DriveInventory_selftest_" + Guid.NewGuid().ToString("N"));
+            bool ok;
+            try { Directory.CreateDirectory(dir); ok = run(Path.Combine(dir, DefaultCsvName)); }
+            catch (Exception ex) { ok = false; Console.WriteLine($"      {ex.GetType().Name}: {ex.Message}"); }
+            finally { try { Directory.Delete(dir, true); } catch { /* ignore */ } }
+            if (!ok) fails++;
+            Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  csv: {name}");
+        }
+        string[] cols = ["a", "b", "c"];
+        List<string> Others(string csv) => Directory.GetFiles(Path.GetDirectoryName(csv)!).Where(f => f != csv).ToList();
+        CheckCsv("layout changed -> old file renamed, same file name continues", csv =>
+        {
+            File.WriteAllText(csv, "a,b\nold1,old2\n");
+            var log = new CsvLog(csv, cols, Op);
+            log.Append(new Dictionary<string, string?> { ["a"] = "1" });
+            var others = Others(csv);
+            return log.Path == csv && File.ReadAllLines(csv) is ["a,b,c", "1,,"]
+                && others.Count == 1 && File.ReadAllLines(others[0]) is ["a,b", "old1,old2"];
+        });
+        CheckCsv("same layout -> rows appended, no new file", csv =>
+        {
+            new CsvLog(csv, cols, Op).Append(new Dictionary<string, string?> { ["a"] = "1" });
+            var log = new CsvLog(csv, cols, Op);
+            log.Append(new Dictionary<string, string?> { ["a"] = "2" });
+            return log.Path == csv && File.ReadAllLines(csv) is ["a,b,c", "1,,", "2,,"] && Others(csv).Count == 0;
+        });
+        CheckCsv("layout changed, old file open (Excel) -> new time-stamped file", csv =>
+        {
+            File.WriteAllText(csv, "a,b\nold1,old2\n");
+            CsvLog log;
+            using (new FileStream(csv, FileMode.Open, FileAccess.Read, FileShare.Read)) log = new CsvLog(csv, cols, Op);
+            log.Append(new Dictionary<string, string?> { ["a"] = "1" });
+            return log.Path != csv && File.ReadAllLines(csv) is ["a,b", "old1,old2"]
+                && File.ReadAllLines(log.Path) is ["a,b,c", "1,,"];
+        });
         return fails == 0 ? 0 : 1;
     }
 

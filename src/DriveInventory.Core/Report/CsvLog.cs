@@ -3,8 +3,10 @@ using System.Text;
 namespace DriveInventory.Report;
 
 /// <summary>
-/// Appends rows to a CSV. If the existing file has a different header (field list changed),
-/// a new dated file is started next to it instead of mixing column layouts.
+/// Appends rows to a CSV. If the existing file has a different header (field list changed), it is renamed to
+/// name_yyyyMMdd_HHmmss.csv and a new file with the same name is started, so column layouts are never mixed and the
+/// current results are always in the same file. If the old file cannot be renamed (e.g. open in Excel), the new rows
+/// go to name_yyyyMMdd_HHmmss.csv instead.
 /// </summary>
 public sealed class CsvLog
 {
@@ -25,8 +27,19 @@ public sealed class CsvLog
             {
                 var dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!;
                 var name = System.IO.Path.GetFileNameWithoutExtension(path);
-                path = System.IO.Path.Combine(dir, $"{name}_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
-                _op.WriteLine($"Note: column layout changed; writing to new file {path}");
+                var stamped = System.IO.Path.Combine(dir, $"{name}_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
+                for (int n = 2; File.Exists(stamped); n++)
+                    stamped = System.IO.Path.Combine(dir, $"{name}_{DateTime.Now:yyyyMMdd_HHmmss}_{n}.csv");
+                try
+                {
+                    File.Move(path, stamped);
+                    _op.WriteLine($"Note: column layout changed; earlier results moved to {stamped}, starting a new {path}");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    path = stamped;
+                    _op.WriteLine($"Note: column layout changed and the old file could not be renamed ({ex.Message}); writing to new file {path}");
+                }
             }
         }
         Path = path;

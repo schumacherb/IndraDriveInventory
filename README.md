@@ -138,7 +138,7 @@ DriveInventory to receive UDP traffic (S/IP uses port 35021).
 | `setip [--nic N] [--yes]` / `setip --mac M --ip A [--mask] [--gateway]` | Plan and apply IPs / set one drive | Yes (after confirm) |
 | `info --ip A` | Read the identity fields | No |
 | `params --ip A [--grep REGEX] [--values]` | List all drive parameters (S-0-0017) by name | No |
-| `selftest` | Offline checks of the IP planner | No |
+| `selftest` | Offline checks of the IP planner, the `--out` path and the CSV file handling | No |
 
 ## Inventory run
 
@@ -217,8 +217,10 @@ example F2026 after the E-Stop) is cleared with C0500, after asking in an intera
 By default rows are appended to `Documents\DriveInventory\results\inventory_results.csv`. Use `--out` to choose
 another file (`--out D:\runs\week1.csv`) or folder (`--out D:\runs`, which uses `inventory_results.csv` inside it);
 environment variables such as `%USERPROFILE%` are expanded. Earlier asset IDs are looked up in every CSV in that
-same folder, so keep a batch's results together. If the column layout changes, a new time-stamped file is started
-next to the old one. The columns cover the run
+same folder, so keep a batch's results together. If the column layout changes, the old file is renamed to
+`inventory_results_<yyyyMMdd_HHmmss>.csv` and a new `inventory_results.csv` is started, so the current results are
+always in the same file (if the old file is open, for example in Excel, the new rows go to a time-stamped file
+instead). The columns cover the run
 (time, mode, operator, PC, adapter), asset ID, network settings before and after, identity fields, brake setup and
 every test value and result. Identity fields are configured in `config/identity_fields.json` as CSV column → IDN.
 
