@@ -7,7 +7,7 @@ namespace DriveInventory.Tests;
 /// power on → digital inputs → analog input (+, −, off). E-Stop is in Phase 3 (MotionTests).
 /// Every step shows live values; Enter records, S skips. Results are returned as CSV column → value.
 /// </summary>
-public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string driveTypeCode)
+public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string driveTypeCode, IOperator op)
 {
     private readonly Dictionary<string, string?> _r = new();
 
@@ -16,7 +16,7 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
     public Dictionary<string, string?> RunAll()
     {
         _r["supply_type"] = IsConverter ? "converter (mains)" : "inverter (DC bus)";
-        Console.WriteLine("\n  Hands-on tests. In each step: press Enter to record / continue, or S to skip the step.");
+        op.WriteLine("\n  Hands-on tests. In each step: press Enter to record / continue, or S to skip the step.");
         Power();
         DigitalInputs();
         Analog();
@@ -36,7 +36,7 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
         _r["dc_bus_V"] = Live.Csv(dc);
         _r["mains_peak_V"] = IsConverter ? Live.Csv(mains) : "";
         _r["test_power"] = dc >= p.DcBusMinV && (!IsConverter || mains >= p.MainsPeakMinV) ? "PASS" : "FAIL";
-        Console.WriteLine($"\n  Power (read automatically): DC bus {Live.F(dc)}{(IsConverter ? $", mains peak {Live.F(mains)}" : "")} -> {_r["test_power"]}");
+        op.WriteLine($"\n  Power (read automatically): DC bus {Live.F(dc)}{(IsConverter ? $", mains peak {Live.F(mains)}" : "")} -> {_r["test_power"]}");
         foreach (var i in cfg.DigitalInputs.Inputs) _r[$"di_{i.Name}_seen_on"] = "";
         _r["test_digital_inputs"] = "SKIPPED (unattended)";
         _r["test_analog"] = "SKIPPED (unattended)";
@@ -48,7 +48,7 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
     private bool Power()
     {
         var p = cfg.Power;
-        Live.Step("1. Power",
+        op.Step("1. Power",
             IsConverter
                 ? "Switch ON the MAINS CONTACTOR for this drive."
                 : "Switch ON the DC BUS supply (power supply / converter feeding this drive).",
@@ -56,7 +56,7 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
         while (true)
         {
             double? dc = null, mains = null;
-            var key = Live.Run(() =>
+            var key = op.Live(() =>
             {
                 dc = drive.ReadNumber(p.DcBusIdn);
                 if (IsConverter) mains = drive.ReadNumber(p.MainsPeakIdn);
@@ -68,7 +68,7 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
             _r["mains_peak_V"] = IsConverter ? Live.Csv(mains) : "";
             bool ok = dc >= p.DcBusMinV && (!IsConverter || mains >= p.MainsPeakMinV);
             _r["test_power"] = ok ? "PASS" : "FAIL";
-            Console.WriteLine($"  Recorded: DC bus {Live.F(dc)}{(IsConverter ? $", mains peak {Live.F(mains)}" : "")} -> {_r["test_power"]}");
+            op.WriteLine($"  Recorded: DC bus {Live.F(dc)}{(IsConverter ? $", mains peak {Live.F(mains)}" : "")} -> {_r["test_power"]}");
             if (ok) return true;
             if (!Retry()) return false;
         }
@@ -80,10 +80,10 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
     {
         var d = cfg.DigitalInputs;
         var seen = d.Inputs.ToDictionary(i => i.Name, _ => false);
-        Live.Step("2. Digital inputs",
+        op.Step("2. Digital inputs",
             $"Switch each input ({string.Join(", ", d.Inputs.Select(i => i.Name))}) ON at least once, in any order.",
             "The line shows which inputs are ON now and which have been seen ON. Press Enter when done.");
-        var key = Live.Run(() =>
+        var key = op.Live(() =>
         {
             uint? bits = drive.ReadBits(d.Idn);
             var now = new List<string>();
@@ -102,7 +102,7 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
         if (key == LiveKey.Skip) { _r["test_digital_inputs"] = "SKIPPED"; return; }
         var notSeen = d.Inputs.Where(i => !seen[i.Name]).Select(i => i.Name).ToList();
         _r["test_digital_inputs"] = notSeen.Count == 0 ? "PASS" : $"FAIL (not seen: {string.Join(",", notSeen)})";
-        Console.WriteLine($"  -> {_r["test_digital_inputs"]}");
+        op.WriteLine($"  -> {_r["test_digital_inputs"]}");
     }
 
     // ------------------------------------------------------------------ 3. analog input
@@ -110,7 +110,7 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
     private void Analog()
     {
         var a = cfg.AnalogInput;
-        Live.Step("3. Analog input (potentiometer)", "Three readings: +max, -max, then off.");
+        op.Step("3. Analog input (potentiometer)", "Three readings: +max, -max, then off.");
         var plus = AnalogStep("a) Polarity switch to +, turn the potentiometer UP to maximum. Press Enter to record.");
         if (plus.skipped) { _r["test_analog"] = "SKIPPED"; return; }
         var minus = AnalogStep("b) Polarity switch to -, potentiometer still at maximum. Press Enter to record.");
@@ -126,23 +126,22 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
         if (!(minus.v <= a.MinusMaxV)) fails.Add($"- above {a.MinusMaxV} V");
         if (!(Math.Abs(zero.v ?? 99) <= a.ZeroToleranceV)) fails.Add($"off not within ±{a.ZeroToleranceV} V");
         _r["test_analog"] = fails.Count == 0 ? "PASS" : $"FAIL ({string.Join("; ", fails)})";
-        Console.WriteLine($"  Recorded: + {Live.F3(plus.v)}, - {Live.F3(minus.v)}, off {Live.F3(zero.v)} -> {_r["test_analog"]}");
+        op.WriteLine($"  Recorded: + {Live.F3(plus.v)}, - {Live.F3(minus.v)}, off {Live.F3(zero.v)} -> {_r["test_analog"]}");
     }
 
     private (double? v, bool skipped) AnalogStep(string instruction)
     {
-        Console.WriteLine($"  {instruction}");
+        op.WriteLine($"  {instruction}");
         double? v = null;
-        var key = Live.Run(() => { v = drive.ReadNumber(cfg.AnalogInput.Idn); return $"Analog input {Live.F3(v)}   [Enter = record, S = skip]"; });
+        var key = op.Live(() => { v = drive.ReadNumber(cfg.AnalogInput.Idn); return $"Analog input {Live.F3(v)}   [Enter = record, S = skip]"; });
         return (v, key == LiveKey.Skip);
     }
 
     // ------------------------------------------------------------------ helpers
 
-    private static bool Retry()
+    private bool Retry()
     {
-        Console.Write("  Below the expected value. [R]etry or [C]ontinue? ");
-        var a = (Console.ReadLine() ?? "").Trim();
+        var a = op.Ask("  Below the expected value. [R]etry or [C]ontinue? ");
         return a.StartsWith("r", StringComparison.OrdinalIgnoreCase);
     }
 }

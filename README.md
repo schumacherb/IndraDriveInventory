@@ -103,10 +103,11 @@ The build stops with a clear message if it is missing.
 ### 2. Build
 
 ```powershell
-dotnet build src\DriveInventory -c Release
+dotnet build -c Release
 ```
 
-The executable is `src\DriveInventory\bin\Release\net8.0-windows\win-x64\DriveInventory.exe`.
+Run this from the repository root; it builds `DriveInventory.sln` (the Core library and the console app). The
+executable is `src\DriveInventory.Cli\bin\Release\net8.0-windows\win-x64\DriveInventory.exe`.
 
 ### 3. Run
 
@@ -137,7 +138,7 @@ DriveInventory to receive UDP traffic (S/IP uses port 35021).
 | `setip [--nic N] [--yes]` / `setip --mac M --ip A [--mask] [--gateway]` | Plan and apply IPs / set one drive | Yes (after confirm) |
 | `info --ip A` | Read the identity fields | No |
 | `params --ip A [--grep REGEX] [--values]` | List all drive parameters (S-0-0017) by name | No |
-| `selftest` | Offline checks of the IP planner | No |
+| `selftest` | Offline checks of the IP planner, the `--out` path and the CSV file handling | No |
 
 ## Inventory run
 
@@ -178,7 +179,7 @@ rebooting, from the control panel, or over Sercos. The tool avoids creating conf
 
 ## Tests
 
-All test settings are in `src/DriveInventory/config/tests.json`. Results are `PASS`, `FAIL (reason)` or
+All test settings are in `src/DriveInventory.Core/config/tests.json` (copied to `config\` next to the executable). Results are `PASS`, `FAIL (reason)` or
 `SKIPPED (reason)`.
 
 ### Hands-on tests (read-only)
@@ -216,21 +217,31 @@ example F2026 after the E-Stop) is cleared with C0500, after asking in an intera
 By default rows are appended to `Documents\DriveInventory\results\inventory_results.csv`. Use `--out` to choose
 another file (`--out D:\runs\week1.csv`) or folder (`--out D:\runs`, which uses `inventory_results.csv` inside it);
 environment variables such as `%USERPROFILE%` are expanded. Earlier asset IDs are looked up in every CSV in that
-same folder, so keep a batch's results together. If the column layout changes, a new time-stamped file is started
-next to the old one. The columns cover the run
+same folder, so keep a batch's results together. If the column layout changes, the old file is renamed to
+`inventory_results_<yyyyMMdd_HHmmss>.csv` and a new `inventory_results.csv` is started, so the current results are
+always in the same file (if the old file is open, for example in Excel, the new rows go to a time-stamped file
+instead). The columns cover the run
 (time, mode, operator, PC, adapter), asset ID, network settings before and after, identity fields, brake setup and
 every test value and result. Identity fields are configured in `config/identity_fields.json` as CSV column → IDN.
 
 ## Project layout
 
+The drive logic is in a class library, `DriveInventory.Core`, so other programs can use it; the console tool,
+`DriveInventory.Cli`, is built on top of it. Shared build settings (framework, x64, version, EAL path) are in
+`Directory.Build.props`.
+
 | Path | Content |
 |---|---|
-| `src/DriveInventory/Program.cs` | Commands, inventory flow, asset ID handling |
-| `src/DriveInventory/Net/` | Adapter selection; S/IP Identify (flash) |
-| `src/DriveInventory/Drive/` | Browse, IP planning, SetIP with verification, read-only parameter access |
-| `src/DriveInventory/Tests/` | Hands-on and motion tests; `DriveControl.cs` is the only place that writes parameters or starts commands |
-| `src/DriveInventory/Report/` | CSV log and asset ID lookup in earlier results |
-| `src/DriveInventory/config/` | Identity fields, IP rules and test settings |
+| `src/DriveInventory.Core/Net/` | Adapter list and matching; S/IP Identify (flash) |
+| `src/DriveInventory.Core/Drive/` | Browse, IP planning, SetIP with verification, read-only parameter access, asset ID on the drive |
+| `src/DriveInventory.Core/Inventory/` | The inventory run (`InventoryRun`) and its options |
+| `src/DriveInventory.Core/Tests/` | Hands-on and motion tests, test settings; `DriveControl.cs` is the only place that writes parameters or starts commands |
+| `src/DriveInventory.Core/Report/` | CSV log, default results path, asset ID lookup in earlier results |
+| `src/DriveInventory.Core/IOperator.cs` | Operator interaction used by Core: messages, questions, live values, stop request |
+| `src/DriveInventory.Core/config/` | Identity fields, IP rules and test settings |
+| `src/DriveInventory.Cli/Program.cs` | Commands, command-line options, self-test |
+| `src/DriveInventory.Cli/ConsoleOperator.cs` | `IOperator` on the console: prompts, live status line, Ctrl+C |
+| `src/DriveInventory.Cli/NicPrompt.cs` | Adapter table and adapter prompt |
 
 ## Related projects
 

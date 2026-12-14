@@ -10,7 +10,7 @@ namespace DriveInventory.Tests;
 /// M4 E-Stop (operator presses it; AF must drop out; skipped when unattended).
 /// Whatever happens, the velocity command is set to 0, the drive is switched off and easy startup mode is ended.
 /// </summary>
-public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConverter, bool unattended = false)
+public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConverter, IOperator op, bool unattended = false)
 {
     // Parameters (MPx-20)
     private const string StatusWord = "S-0-0135";      // bits 15/14: 00 not ready, 01 bb, 10 Ab, 11 AF; bit 13 error
@@ -69,7 +69,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
 
     public Dictionary<string, string?> RunAll()
     {
-        Live.Step("Motion tests (easy startup mode)" + (unattended ? " - UNATTENDED" : ""),
+        op.Step("Motion tests (easy startup mode)" + (unattended ? " - UNATTENDED" : ""),
             "The tool takes control of this drive and the AXIS WILL TURN: jog forward and back, holding brake check",
             "(if the motor has a brake), homing (axis left at 0)" + (unattended ? "." : ", then E-Stop with the drive enabled."),
             "- Make sure the axis is free to turn, nothing is attached that can be damaged, and keep hands clear.",
@@ -77,17 +77,14 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
             "- Press S during a step to stop/skip it. Ctrl+C stops everything (velocity 0, drive off, easy startup ended).");
         if (!unattended)
         {
-            Console.Write("  Start the motion tests now? The axis will move. [y/N]: ");
-            var ans = (Console.ReadLine() ?? "").Trim();
-            if (!ans.StartsWith("y", StringComparison.OrdinalIgnoreCase))
+            if (!op.Confirm("  Start the motion tests now? The axis will move. [y/N]: ", defaultYes: false))
             {
                 _r["easy_startup"] = "SKIPPED";
                 return _r;
             }
         }
 
-        ConsoleCancelEventHandler onCtrlC = (_, e) => { e.Cancel = true; _cancel = true; };
-        Console.CancelKeyPress += onCtrlC;
+        var stopRequest = op.OnStopRequest(() => _cancel = true);   // Ctrl+C in the console
         try
         {
             if (SetupParameters() && EnterEasyStartup() && Enable())
@@ -106,12 +103,12 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         catch (Exception ex)
         {
             _notes.Add("error: " + ex.Message);
-            Console.WriteLine($"\n  ERROR: {ex.Message}");
+            op.WriteLine($"\n  ERROR: {ex.Message}");
         }
         finally
         {
             SafeStop();
-            Console.CancelKeyPress -= onCtrlC;
+            stopRequest.Dispose();
         }
         _r["motion_params_set"] = _changes.Count == 0 ? "none (already set)" : string.Join("; ", _changes);
         _r["motion_notes"] = string.Join("; ", _notes);
@@ -129,7 +126,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
     /// </summary>
     private bool SetupParameters()
     {
-        Live.Step("Setup", "Writing the test settings (jog velocity, ramps, brake check) ...");
+        op.Step("Setup", "Writing the test settings (jog velocity, ramps, brake check) ...");
         try
         {
             double rpm = Math.Abs(M.JogRpm), ramp = M.RampRadS2;
@@ -165,12 +162,12 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
                 SetNumber(BrakeReleaseMax, b.ReleaseMaxMs, "ms");
                 SetNumber(BrakeLocked, b.LockedMs, "ms");
             }
-            Console.WriteLine(_changes.Count == 0 ? "  All test settings already in place." : "  Set: " + string.Join("; ", _changes));
+            op.WriteLine(_changes.Count == 0 ? "  All test settings already in place." : "  Set: " + string.Join("; ", _changes));
             return true;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"  Could not write the test settings: {ex.Message}");
+            op.WriteLine($"  Could not write the test settings: {ex.Message}");
             SkipAll("test settings not written: " + ex.Message);
             return false;
         }
@@ -207,7 +204,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
     {
         try { write(); return; }
         catch when (!_inPm) { /* probably editable in parameter mode only */ }
-        Console.WriteLine("  Entering parameter mode (C0400) for settings that can only be changed there ...");
+        op.WriteLine("  Entering parameter mode (C0400) for settings that can only be changed there ...");
         _ctl.Command(EnterPm, true);
         Thread.Sleep(2000);
         DriveControl.Try(() => _ctl.Command(EnterPm, false));
@@ -218,7 +215,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
     private void LeavePm()
     {
         if (!_inPm) return;
-        Console.WriteLine("  Leaving parameter mode (C0200) ...");
+        op.WriteLine("  Leaving parameter mode (C0200) ...");
         // The display shows "C0200 ..." while the command is set, even once it has finished, so: give it time
         // (or stop early on a C02xx error), clear it, then check the drive has left C02xx.
         var err = DriveControl.Try(() => _ctl.Command(ExitPm, true));
@@ -229,14 +226,14 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         _inPm = false;
         bool left = WaitFor(() => !drive.ReadText(Diag).StartsWith("C02", StringComparison.Ordinal), 10);
         if (err is not null || !left || CmdError()) _notes.Add($"C0200 exit parameter mode: {err ?? during}");
-        Console.WriteLine($"  {drive.ReadText(Diag)}");
+        op.WriteLine($"  {drive.ReadText(Diag)}");
     }
 
     // ------------------------------------------------------------------ easy startup + enable
 
     private bool EnterEasyStartup()
     {
-        Live.Step("M0. Easy startup mode", "Activating easy startup mode (C4700) ...");
+        op.Step("M0. Easy startup mode", "Activating easy startup mode (C4700) ...");
         var dcfg = drive.ReadBits(DriveCfg);
         bool ioReassigned = dcfg.HasValue && (dcfg.Value & 0x20) == 0;
         if (ioReassigned)
@@ -249,11 +246,11 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         if (!active)
         {
             _r["easy_startup"] = $"FAIL ({drive.ReadText(Diag)})";
-            Console.WriteLine($"  Easy startup mode did not become active: {drive.ReadText(Diag)}");
+            op.WriteLine($"  Easy startup mode did not become active: {drive.ReadText(Diag)}");
             return false;
         }
         _r["easy_startup"] = "OK";
-        Console.WriteLine($"  Easy startup mode active. {drive.ReadText(Diag)}");
+        op.WriteLine($"  Easy startup mode active. {drive.ReadText(Diag)}");
 
         // Easy startup ignores S-0-0036 (P-0-0115 bit 3 cleared); motion comes from P-0-1206, selected by P-0-1200.
         _ctl.WriteWord(VelCtrlWord, 0);
@@ -266,9 +263,9 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
 
         if (Ready() < 2)
         {
-            Console.WriteLine($"  Waiting for power: switch ON the {(isConverter ? "mains contactor" : "DC bus supply")} (release the E-Stop).");
+            op.WriteLine($"  Waiting for power: switch ON the {(isConverter ? "mains contactor" : "DC bus supply")} (release the E-Stop).");
             var waitPower = Stopwatch.StartNew();
-            var key = Live.Run(() => $"State {StateName()}   DC bus {Live.F(drive.ReadNumber(cfg.Power.DcBusIdn))}   [S = skip motion tests]",
+            var key = op.Live(() => $"State {StateName()}   DC bus {Live.F(drive.ReadNumber(cfg.Power.DcBusIdn))}   [S = skip motion tests]",
                 autoStop: () => _cancel || Ready() >= 2 || (unattended && waitPower.Elapsed.TotalSeconds > M.EnableTimeoutS));
             if (key == LiveKey.Skip || _cancel || Ready() < 2)
             {
@@ -282,15 +279,15 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         _cwOn = _cwOff | 0x8000u;
         _enabled = true;                         // from here on SafeStop switches Drive ON off
         _ctl.WriteWord(CtrlEasy, _cwOn);
-        Console.WriteLine("  Enabling the drive (velocity command 0) ...");
+        op.WriteLine("  Enabling the drive (velocity command 0) ...");
         if (!WaitFor(() => Ready() == 3, M.EnableTimeoutS))
         {
             var why = $"drive did not enable: {StateName()}, {drive.ReadText(Diag)}";
-            Console.WriteLine("  " + why);
+            op.WriteLine("  " + why);
             SkipAll(why);
             return false;
         }
-        Console.WriteLine($"  Drive enabled: {StateName()}, holding at standstill.");
+        op.WriteLine($"  Drive enabled: {StateName()}, holding at standstill.");
         return true;
     }
 
@@ -301,7 +298,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         double rpm = Math.Abs(M.JogRpm);
         double expected = rpm * 6 * M.JogSeconds;           // rpm * 360 deg / 60 s * seconds
         double lo = expected * (1 - M.JogTolerance), hi = expected * (1 + M.JogTolerance);
-        Live.Step("M1. Jog",
+        op.Step("M1. Jog",
             $"The axis turns FORWARD at {rpm:0.#} rpm for {M.JogSeconds:0.#} s, then BACK the same way.",
             $"Expected {expected:0} deg each way; PASS within ±{M.JogTolerance * 100:0}% ({lo:0}-{hi:0} deg). S = stop.");
         var fwd = Move(+rpm, "forward");
@@ -318,7 +315,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         if (!(-rev.moved >= lo && -rev.moved <= hi)) fails.Add($"back {rev.moved:+0;-0} deg");
         _r["test_jog"] = fails.Count == 0 ? "PASS"
             : $"FAIL ({string.Join("; ", fails)}; expected {expected:0} deg ±{M.JogTolerance * 100:0}%)";
-        Console.WriteLine($"  Moved {fwd.moved:+0;-0} deg forward, {rev.moved:+0;-0} deg back (expected {expected:0}) -> {_r["test_jog"]}");
+        op.WriteLine($"  Moved {fwd.moved:+0;-0} deg forward, {rev.moved:+0;-0} deg back (expected {expected:0}) -> {_r["test_jog"]}");
     }
 
     /// <summary>
@@ -343,7 +340,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         LiveKey key;
         try
         {
-            key = Live.Run(() =>
+            key = op.Live(() =>
             {
                 Track();
                 var v = drive.ReadNumber(VelFb);
@@ -366,7 +363,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
     private void Homing()
     {
         bool negative = Bit(drive.ReadBits(HomeParam), 0);
-        Live.Step("M3. Drive-controlled homing (C0600)",
+        op.Step("M3. Drive-controlled homing (C0600)",
             $"The axis turns {(negative ? "NEGATIVE" : "POSITIVE")} at {drive.ReadNumber(HomeVel):0.#} rpm until it finds its reference,",
             "then positions to the reference point (0) and stops there. S = stop.");
         if (!EnsureAF()) { _r["test_homing"] = $"SKIPPED (drive not in AF: {StateName()})"; return; }
@@ -374,14 +371,14 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         // An axis that is already referenced does not home again: clear the reference first (C1500).
         if (Bit(drive.ReadBits(PosStatus), 0))
         {
-            Console.WriteLine("  Axis is already referenced - clearing the reference (C1500) ...");
+            op.WriteLine("  Axis is already referenced - clearing the reference (C1500) ...");
             _ctl.Command(CancelRef, true);
             bool cleared = WaitFor(() => !Bit(drive.ReadBits(PosStatus), 0), 5);
             _ctl.Command(CancelRef, false);
             if (!cleared)
             {
                 _r["test_homing"] = $"FAIL (reference not cleared by C1500: {drive.ReadText(Diag)})";
-                Console.WriteLine($"  -> {_r["test_homing"]}");
+                op.WriteLine($"  -> {_r["test_homing"]}");
                 return;
             }
         }
@@ -403,7 +400,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         bool homed = false;
         try
         {
-            key = Live.Run(() =>
+            key = op.Live(() =>
             {
                 diag = drive.ReadText(Diag);
                 return $"Homing ...  position {drive.ReadText(PosFb)}   {Trunc(diag, 40)}   [S = stop]";
@@ -433,7 +430,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         {
             string why = sw.Elapsed.TotalSeconds > M.HomingTimeoutS ? $"timeout {M.HomingTimeoutS:0} s" : diag;
             _r["test_homing"] = $"FAIL ({why})";
-            Console.WriteLine($"  Homing not completed: {why} -> FAIL");
+            op.WriteLine($"  Homing not completed: {why} -> FAIL");
             return;
         }
 
@@ -442,7 +439,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         double err = pos is null ? double.NaN : Math.Abs(Unwrap(pos.Value));   // distance from 0 (modulo-aware)
         _r["test_homing"] = err <= M.Homing.PositionToleranceDeg ? "PASS"
             : $"FAIL (ended at {pos:0.##} deg, not within {M.Homing.PositionToleranceDeg} deg of 0)";
-        Console.WriteLine($"  Homed. Position {drive.ReadText(PosFb)} -> {_r["test_homing"]}");
+        op.WriteLine($"  Homed. Position {drive.ReadText(PosFb)} -> {_r["test_homing"]}");
     }
 
     // ------------------------------------------------------------------ M2 holding brake check
@@ -452,10 +449,10 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         if (!Bit(drive.ReadBits(BrakeCtrl), 2))
         {
             _r["test_brake"] = "SKIPPED (no holding brake configured, P-0-0525 bit 2 = 0)";
-            Console.WriteLine($"\n  M2. Holding brake check skipped: {_r["test_brake"]}");
+            op.WriteLine($"\n  M2. Holding brake check skipped: {_r["test_brake"]}");
             return;
         }
-        Live.Step("M2. Holding brake check (C2100)",
+        op.Step("M2. Holding brake check (C2100)",
             "The drive releases the brake and turns the motor slightly, then applies the brake and",
             "checks it holds against motor torque. The axis may move a few degrees. S = stop.",
             $"Brake torque {drive.ReadText("P-0-0540")}, nominal load {drive.ReadText("P-0-0547")}, test torque {drive.ReadText("P-0-0545")}.");
@@ -479,7 +476,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         uint? status;
         try
         {
-            key = Live.Run(() => $"Brake check ...  {Trunc(drive.ReadText(Diag), 45)}   status {Bits(drive.ReadBits(BrakeStatus))}   [S = stop]",
+            key = op.Live(() => $"Brake check ...  {Trunc(drive.ReadText(Diag), 45)}   status {Bits(drive.ReadBits(BrakeStatus))}   [S = stop]",
                 autoStop: () => _cancel || Done() || sw.Elapsed.TotalSeconds > M.BrakeTimeoutS);
             diag = drive.ReadText(Diag);
             status = drive.ReadBits(BrakeStatus);
@@ -496,14 +493,14 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         bool ok = Bit(status, 1);
         _r["test_brake"] = ok ? "PASS"
             : $"FAIL ({(sw.Elapsed.TotalSeconds > M.BrakeTimeoutS ? $"timeout {M.BrakeTimeoutS:0} s; " : "")}{diag})";
-        Console.WriteLine($"  Brake status {Bits(status)} (bit 1 = check OK, 2 = release OK, 3 = holding torque OK), {diag} -> {_r["test_brake"]}");
+        op.WriteLine($"  Brake status {Bits(status)} (bit 1 = check OK, 2 = release OK, 3 = holding torque OK), {diag} -> {_r["test_brake"]}");
     }
 
     // ------------------------------------------------------------------ M4 E-Stop
 
     private void EStop()
     {
-        Live.Step("M4. E-Stop",
+        op.Step("M4. E-Stop",
             "The drive is enabled and holding the axis at standstill.",
             "Press the E-STOP now. The tool records automatically when the drive drops out of operation (AF).",
             "If you pressed it and nothing happens, press Enter. S = skip.");
@@ -511,7 +508,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
 
         string before = StateName();
         _r["estop_state_before"] = before;
-        var key = Live.Run(() =>
+        var key = op.Live(() =>
                 $"{StateName()}   DC bus {Live.F(drive.ReadNumber(cfg.Power.DcBusIdn))}   E-Stop input {drive.ReadText(M.EStopInputIdn)}   [waiting for E-Stop; S = skip]",
             autoStop: () => _cancel || Ready() != 3);
         if (key == LiveKey.Skip || _cancel) { _r["test_estop"] = "SKIPPED"; return; }
@@ -526,8 +523,8 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         _r["estop_input_after"] = drive.ReadText(M.EStopInputIdn);
         _r["estop_dc_bus_V"] = Live.Csv(drive.ReadNumber(cfg.Power.DcBusIdn));
         _r["test_estop"] = readyAfter != 3 ? $"PASS ({before} -> {after})" : "FAIL (drive stayed in operation)";
-        Console.WriteLine($"  {before} -> {after}, {_r["estop_diag_after"]} -> {_r["test_estop"]}");
-        Console.WriteLine("  Release the E-Stop.");
+        op.WriteLine($"  {before} -> {after}, {_r["estop_diag_after"]} -> {_r["test_estop"]}");
+        op.WriteLine("  Release the E-Stop.");
     }
 
     // ------------------------------------------------------------------ stop / cleanup
@@ -535,7 +532,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
     private void SafeStop()
     {
         if (!_easyActive) return;
-        Console.WriteLine("\n  Stopping: velocity 0, drive off, ending easy startup mode ...");
+        op.WriteLine("\n  Stopping: velocity 0, drive off, ending easy startup mode ...");
         var errs = new List<string?>
         {
             DriveControl.Try(() => _ctl.WriteWord(VelCtrlWord, 0)),
@@ -550,14 +547,14 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         if (Bit(drive.ReadBits(StatusWord), 13))
         {
             var fault = drive.ReadText(Diag);
-            Console.WriteLine($"  The drive shows an error: {fault}");
+            op.WriteLine($"  The drive shows an error: {fault}");
             if (unattended) _notes.Add($"drive error cleared (C0500): {fault}");
-            if (unattended || AskYes("  Release the E-Stop, then clear the drive error now (C0500 reset)? [Y/n]: ", true))
+            if (unattended || op.Confirm("  Release the E-Stop, then clear the drive error now (C0500 reset)? [Y/n]: ", defaultYes: true))
             {
                 errs.Add(DriveControl.Try(() => _ctl.Command(ResetCmd, true)));
                 Thread.Sleep(1000);
                 errs.Add(DriveControl.Try(() => _ctl.Command(ResetCmd, false)));
-                Console.WriteLine($"  Diagnosis now: {drive.ReadText(Diag)}");
+                op.WriteLine($"  Diagnosis now: {drive.ReadText(Diag)}");
             }
         }
 
@@ -566,7 +563,7 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
         _easyActive = !ended;
         foreach (var e in errs.Where(e => e is not null)) _notes.Add("stop: " + e);
         if (!ended) _notes.Add("easy startup mode still active - check the drive");
-        Console.WriteLine(ended
+        op.WriteLine(ended
             ? $"  Easy startup mode ended. {drive.ReadText(Diag)}"
             : "  WARNING: easy startup mode did not end - check the drive (panel or IndraWorks).");
     }
@@ -626,12 +623,4 @@ public sealed class MotionTests(DriveReader drive, TestConfig cfg, bool isConver
     private static string Bits(uint? v) => v is null ? "n/a" : "0b" + Convert.ToString(v.Value & 0xFFFF, 2).PadLeft(8, '0');
 
     private static string Trunc(string s, int n) => s.Length <= n ? s : s[..(n - 1)] + "…";
-
-    private static bool AskYes(string prompt, bool defaultYes)
-    {
-        Console.Write(prompt);
-        var a = (Console.ReadLine() ?? "").Trim();
-        if (a.Length == 0) return defaultYes;
-        return a.StartsWith("y", StringComparison.OrdinalIgnoreCase);
-    }
 }

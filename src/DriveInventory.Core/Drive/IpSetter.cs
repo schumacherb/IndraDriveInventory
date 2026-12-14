@@ -26,14 +26,14 @@ public static class IpSetter
         now is not null && now.Ip == p.Ip && now.Subnet == p.Mask && now.Gateway == p.Gateway;
 
     /// <summary>Apply all changes, then browse again and check each drive reports its new settings.</summary>
-    public static Dictionary<FoundDrive, string> ApplyAndVerify(Nic nic, IReadOnlyList<IpPlan> plans, int browseTimeoutMs)
+    public static Dictionary<FoundDrive, string> ApplyAndVerify(Nic nic, IReadOnlyList<IpPlan> plans, int browseTimeoutMs, IOperator op)
     {
         var result = new Dictionary<FoundDrive, string>();
         foreach (var p in plans.Where(p => p.Action == IpAction.Change))
         {
-            Console.Write($"  {p.Drive.Mac}: {p.Drive.Ip} -> {p.Ip} / {p.Mask} / gw {p.Gateway} ... ");
-            try { Apply(nic, p); Console.WriteLine("sent"); }
-            catch (Exception ex) { Console.WriteLine($"FAILED: {ex.Message}"); result[p.Drive] = "failed: " + ex.Message; }
+            op.Write($"  {p.Drive.Mac}: {p.Drive.Ip} -> {p.Ip} / {p.Mask} / gw {p.Gateway} ... ");
+            try { Apply(nic, p); op.WriteLine("sent"); }
+            catch (Exception ex) { op.WriteLine($"FAILED: {ex.Message}"); result[p.Drive] = "failed: " + ex.Message; }
         }
 
         // Give the drives time to re-bind; browse up to 3 times until every drive reports its new settings.
