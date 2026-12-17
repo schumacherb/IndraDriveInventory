@@ -1,12 +1,14 @@
 {
   "_comment": "Phase 2 hands-on tests. Thresholds decide PASS/FAIL; measured values are always recorded. Verify the input bit mapping with 'watch' (flip one switch, see which bit changes).",
 
+  "_driveLanguage": "Written to S-0-0265 on every drive before anything is read, so diagnosis texts in the results are in one language: 0 German, 1 English, -1 = leave it.",
+  "driveLanguage": 1,
+
   "power": {
     "dcBusIdn": "S-0-0380",
     "mainsPeakIdn": "S-0-1702.0.1",
-    "_minimums": "Training units run from 120 V outlets (DC bus ~160 V, mains peak ~158 V); below 100 V is a fail.",
+    "_minimums": "Training units run from 120 V outlets (DC bus ~160 V). A DC bus below dcBusMinV is a fail. The mains peak is only recorded: inverters, and converters wired as inverters, have none. Before the power step the drive is switched to operating mode (C0200) and a drive error is cleared (C0500), because some units only let the power be switched on then.",
     "dcBusMinV": 100,
-    "mainsPeakMinV": 100,
     "_converterPrefixes": "Type codes that take mains directly (operator switches on the mains contactor). Anything else is treated as an inverter (operator switches on the DC bus supply).",
     "converterPrefixes": [ "HCS" ]
   },
@@ -38,8 +40,10 @@
     "jogRpm": 30,
     "jogSeconds": 3,
     "rampRadS2": 1000,
+    "_setupModeRampRadS2": "Written to P-0-1461 / P-0-1463 (PLC/setting-up mode ramp and deceleration), which easy startup uses for the jog. Found at 2 rad/s² on an HCS02, which made the jog fall short.",
+    "setupModeRampRadS2": 100,
     "homing": {
-      "_comment": "Written: S-0-0147 position at reference point, S-0-0150 = 0, S-0-0052 = 0, S-0-0041/S-0-0042 below. An existing reference is cleared (C1500) first. PASS = homed and ends within positionToleranceDeg of 0.",
+      "_comment": "Written: S-0-0147 = 0b0000.0000.1010.0100 with the drive's own direction (bit 0) kept: motor encoder, reference mark only (no home switch, no travel range limit switch, no positive stop), position to the reference point, S-0-0448 bit 7 (homing allowed with an absolute encoder, else C0604), S-0-0150 = 0, S-0-0052 = 0, S-0-0041/S-0-0042 below. An existing reference is cleared (C1500) first. PASS = homed and ends within positionToleranceDeg of 0.",
       "velocityRpm": 10,
       "accelerationRadS2": 1000,
       "positionToleranceDeg": 1
@@ -55,6 +59,10 @@
     "enableTimeoutS": 5,
     "homingTimeoutS": 30,
     "brakeTimeoutS": 30,
+    "_faults": "A drive fault during the motion tests (e.g. F2074 or F2008 when the drive changes to operating mode) is recorded in motion_faults, cleared with C0500 (interactive: asks first) and the tests go on. The same fault coming back, or more than maxFaultClears clears on one drive, skips the remaining motion tests. 0 = never clear.",
+    "maxFaultClears": 2,
+    "_retryAfterFault": "true: a jog, brake check or homing step that a cleared fault interrupted is run once more; its result then shows the first attempt too.",
+    "retryAfterFault": true,
     "_estop": "E-Stop PASS = the enabled drive (AF) drops out of operation. The trainer E-Stop only drops the main contactor; this input is just recorded.",
     "eStopInputIdn": "P-0-0223"
   }

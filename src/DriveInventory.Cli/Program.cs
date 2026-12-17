@@ -19,16 +19,18 @@ public static class Program
         DriveInventory {Version} - IndraDrive discovery, identification, hands-on and motion tests (Phase 3)
 
         Main command:
-          inventory [--nic N] [--operator NAME] [--gateway G] [--out file.csv|folder] [--yes] [--no-ip] [--no-tests] [--no-motion]
+          inventory [--nic N] [--operator NAME] [--gateway G] [--out file.csv|folder] [--yes] [--no-ip] [--no-tests] [--no-motion] [--expect N]
               Find drives, move them to unique IPs on the adapter's subnet (asks first),
               read identity data, flash each one, run the guided tests (power, digital inputs,
               analog input), then the motion tests (asks first), append one CSV row per drive.
+              --expect N  Warn if fewer than N drives answer (interactive: R = browse again).
               --auto  Unattended (needs --nic): no prompts. Identity, power reading and motion tests
                       (jog, brake check, homing to 0) on every drive; switch/analog/E-Stop skipped;
                       asset tag taken from earlier results by drive serial; IPs changed only with --yes.
 
         Tests on one drive (results printed, not saved):
-          test   --ip A                           Run the guided tests (read-only)
+          test   --ip A                           Run the guided tests (sets the language; switches to operating
+                                                  mode and clears a drive error before the power step)
           motion --ip A [--auto]                  Run the motion tests: easy startup mode, jog, brake check,
                                                   homing, E-Stop (not with --auto). WRITES TO THE DRIVE, THE AXIS MOVES.
           watch  --ip A                           Live view of inputs, analog, voltages, state, diagnosis
@@ -202,6 +204,7 @@ public static class Program
             SkipMotion = o.ContainsKey("no-motion"),
             Gateway = o.GetValueOrDefault("gateway"),
             BrowseTimeoutMs = Timeout(o),
+            ExpectedDrives = int.TryParse(o.GetValueOrDefault("expect"), out var n) && n > 0 ? n : null,
             Output = o.GetValueOrDefault("out"),
             ToolVersion = Version,
             FieldsPath = o.GetValueOrDefault("fields"),
@@ -222,6 +225,7 @@ public static class Program
         if (!o.TryGetValue("ip", out var ip)) return Fail("test needs --ip <drive address>", 2);
         var cfg = TestConfig.Load(o.GetValueOrDefault("tests"));
         using var drive = new DriveReader(ip);
+        if (cfg.ApplyLanguage(drive) is { } lang) Console.WriteLine($"Language set: {lang}");
         var type = drive.ReadText("S-0-1300.0.4");
         Console.WriteLine($"Drive {ip}: {type}");
         var r = new HandsOnTests(drive, cfg, type, Op).RunAll();
@@ -236,6 +240,7 @@ public static class Program
         if (!o.TryGetValue("ip", out var ip)) return Fail("motion needs --ip <drive address>", 2);
         var cfg = TestConfig.Load(o.GetValueOrDefault("tests"));
         using var drive = new DriveReader(ip);
+        if (cfg.ApplyLanguage(drive) is { } lang) Console.WriteLine($"Language set: {lang}");
         var type = drive.ReadText("S-0-1300.0.4");
         Console.WriteLine($"Drive {ip}: {type}   {drive.ReadText("S-0-0095")}");
         var r = new MotionTests(drive, cfg, cfg.IsConverter(type), Op, unattended: o.ContainsKey("auto")).RunAll();
@@ -257,14 +262,15 @@ public static class Program
             var b = bits is null ? "n/a" : Convert.ToString(bits.Value & 0xFFFF, 2).PadLeft(16, '0');
             return $"DI {b}  AI {Live.F3(drive.ReadNumber(cfg.AnalogInput.Idn))}  DC {Live.F(drive.ReadNumber(cfg.Power.DcBusIdn))}" +
                    $"  mains {Live.F(drive.ReadNumber(cfg.Power.MainsPeakIdn))}  E-Stop in {drive.ReadText(cfg.Motion.EStopInputIdn)}" +
-                   $"  {State(drive.ReadBits("S-0-0135"))}  {Trunc(drive.ReadText("S-0-0095"), 30)}";
+                   $"  {State(drive.ReadBits("P-0-0115"))}  {Trunc(drive.ReadText("S-0-0095"), 30)}";
         });
         return 0;
     }
 
     // ---------------------------------------------------------------- helpers
 
-    /// <summary>Drive state from S-0-0135 bits 15/14 (bb / Ab / AF), with +ERROR if bit 13 is set.</summary>
+    /// <summary>Drive state from P-0-0115 bits 15/14 (bb / Ab / AF), with +ERROR if bit 13 is set. Same bits as
+    /// S-0-0135, which stays 0 on drives with Sercos master communication (KSM) when there is no master.</summary>
     private static string State(uint? sw) => sw is null ? "state n/a"
         : (((sw.Value >> 14) & 3) switch { 0 => "not ready", 1 => "bb", 2 => "Ab", _ => "AF" })
           + (((sw.Value >> 13) & 1) == 1 ? " +ERROR" : "");
@@ -305,6 +311,40 @@ public static class Program
         Check("/16 PC: keep last octet in PC's /24 block", pc16, "172.31.254.254", [D("192.168.0.13", "A")], "172.31.254.13");
         Check("/16 PC: drive already on subnet keeps address", pc16, "172.31.254.254", [D("172.31.0.13", "A")], "172.31.0.13");
         Console.WriteLine($"default gateway for 172.31.254.250/16 without one set: {IpPlanner.DefaultGateway(pc16)}");
+
+        // Drive error memory: entries added between two reads, newest first or last, ring or growing list.
+        void CheckErr(string name, string before, string after, string? expected)
+        {
+            static string[] L(string s) => s.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var got = MotionTests.NewErrorEntries(L(before), L(after));
+            string g = got is null ? "(null)" : string.Join(" ", got);
+            bool ok = g == (expected ?? "(null)");
+            if (!ok) fails++;
+            Console.WriteLine($"{(ok ? "PASS" : "FAIL")}  error memory {name}: {g}{(ok ? "" : "   expected " + (expected ?? "(null)"))}");
+        }
+        CheckErr("unchanged", "F2074 F2008 0 0", "F2074 F2008 0 0", "");
+        CheckErr("newest first, ring", "F2074 F2008 0 0", "F2026 F2074 F2008 0", "F2026");
+        CheckErr("newest first, ring, two new", "A B C D", "X Y A B", "X Y");
+        CheckErr("newest last, ring", "A B C D", "B C D X", "X");
+        CheckErr("newest last, growing", "A B", "A B X Y", "X Y");
+        CheckErr("empty before", "0 0 0", "F2008 0 0", "F2008");
+        CheckErr("all entries replaced (cannot place)", "A B C", "P Q R", null);
+        CheckErr("real HCS01 format, newest first", "0xC00F2025 0x000F2074 0x000F2074", "0xC00F2026 0xC00F2025 0x000F2074", "0xC00F2026");
+        foreach (var (s, want) in new[] { ("F2074 Actual pos. value", "F2074"), ("0xC00F2025", "F2025"), ("0x000F2074", "F2074"),
+                     ("0xC30F4001", "F4001"), ("0x060F7013", "F7013"), ("0x00000000", ""), ("0", "") })
+        {
+            var got = MotionTests.FaultCode(s);
+            if (got != want) fails++;
+            Console.WriteLine($"{(got == want ? "PASS" : "FAIL")}  fault code \"{s}\": \"{got}\"");
+        }
+
+        foreach (var (s, want) in new[] { ("F2174 Loss of encoder 1 reference", true), ("A0012 Control and power sections ready", false),
+                     ("E2050 Device overtemp. prewarning", false), ("C0200 Exit parameterization level", false), ("F", false), ("", false) })
+        {
+            bool got = DriveControl.IsFaultText(s);
+            if (got != want) fails++;
+            Console.WriteLine($"{(got == want ? "PASS" : "FAIL")}  is fault \"{s}\": {got}");
+        }
 
         void CheckOut(string? arg, string expected)
         {

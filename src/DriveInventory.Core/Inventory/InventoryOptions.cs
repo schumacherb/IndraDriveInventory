@@ -21,6 +21,12 @@ public sealed record InventoryOptions
 
     public int BrowseTimeoutMs { get; init; } = 2000;
 
+    /// <summary>
+    /// Number of drives that should answer, or null. If fewer are found, an interactive run offers to browse again;
+    /// an unattended run warns and notes it in every row.
+    /// </summary>
+    public int? ExpectedDrives { get; init; }
+
     /// <summary>CSV file or folder, see CsvLog.ResolvePath. Null: CsvLog.DefaultPath.</summary>
     public string? Output { get; init; }
 
