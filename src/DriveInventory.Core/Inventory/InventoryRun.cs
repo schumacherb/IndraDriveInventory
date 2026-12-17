@@ -26,6 +26,24 @@ public sealed class InventoryRun(InventoryOptions options, IOperator op)
                               "Per drive: identity, power reading, motion tests (jog, brake check, homing to 0). Switch, analog and E-Stop tests are skipped.");
 
         var before = NetworkSetup.Browse(nic, options.BrowseTimeoutMs, op);
+        string? missingNote = null;
+        while (options.ExpectedDrives is int expected && before.Count < expected)
+        {
+            op.WriteLine($"\nWARNING: {before.Count} of {expected} expected drive(s) answered; {expected - before.Count} missing.");
+            op.WriteLine("  Check that they are powered and booted. In a daisy chain, one bad port or cable hides every drive");
+            op.WriteLine("  behind it: look at the link LEDs after the last drive that was found.");
+            if (auto)
+            {
+                missingNote = $"only {before.Count} of {expected} expected drives found";
+                break;
+            }
+            if (!op.Ask($"  R = browse again, Enter = continue with {before.Count} drive(s): ").StartsWith("r", StringComparison.OrdinalIgnoreCase))
+            {
+                missingNote = $"only {before.Count} of {expected} expected drives found";
+                break;
+            }
+            before = NetworkSetup.Browse(nic, options.BrowseTimeoutMs, op);
+        }
         if (before.Count == 0) return NotRun(0);
 
         // 1-2: unique IPs on this subnet (an unattended run only changes IPs with --yes)
@@ -82,6 +100,7 @@ public sealed class InventoryRun(InventoryOptions options, IOperator op)
                 ["ip_change"] = ipResult?.GetValueOrDefault(d0) ?? "skipped",
             };
             var notes = new List<string>();
+            if (missingNote is not null) notes.Add(missingNote);
 
             // 3: communication check + 5: identity
             if (!nic.IsOnSubnet(d.Ip))
@@ -95,6 +114,12 @@ public sealed class InventoryRun(InventoryOptions options, IOperator op)
                 {
                     using var drive = new DriveReader(d.Ip);
                     row["comm_check"] = drive.IsConnected ? "OK" : "FAIL: not connected";
+                    // Same language on every drive, so diagnosis texts in the results are comparable.
+                    if (drive.IsConnected && testCfg.ApplyLanguage(drive) is { } lang)
+                    {
+                        notes.Add("language: " + lang);
+                        op.WriteLine($"  Language set: {lang}");
+                    }
                     foreach (var f in _fields)
                     {
                         var p = drive.Read(f.Idn);

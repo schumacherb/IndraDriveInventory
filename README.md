@@ -32,6 +32,8 @@ The tests were written for, and only tried on, the bench setup above. In particu
 
 - **Rotary axis, free to turn, no load.** Jog turns the axis about 1.5 turns each way, and homing turns it until it
   finds its reference. There are no travel limits, so a linear axis or one with end stops could crash.
+- **Homing on the encoder's reference mark, no home switch.** The tool sets S-0-0147 so a home switch is not
+  evaluated; a unit that needs its home switch must be homed differently.
 - **No load on the motor.** The brake check writes the nominal load P-0-0547 = 0 (stored in the drive) and lets the
   drive test against the brake's rated torque.
 - **E-Stop drops the main contactor only.** On the trainers the E-Stop cuts mains power and the drive's own E-Stop
@@ -39,15 +41,15 @@ The tests were written for, and only tried on, the bench setup above. In particu
   not match how a machine's safety circuit is wired.
 - **Digital inputs 1–7 map to bits 0–6 of P-0-0303.** Only part of this mapping has been confirmed on hardware;
   check yours with `watch --ip A` and adjust `config/tests.json`.
-- **Power limits are minimums.** DC bus and mains peak must be at least 100 V, which suits 120 VAC trainers
-  (≈ 160 V DC bus) and higher supply voltages alike.
+- **Power limit is a minimum.** The DC bus must be at least 100 V, which suits 120 VAC trainers (≈ 160 V DC bus)
+  and higher supply voltages alike. The mains peak is recorded but not judged.
 - **No Sercos master** is controlling the drives, and the PC has an Ethernet adapter used only for the drives.
 
 ## What it changes on the drive
 
 > **This tool overwrites drive configuration.** Before using it on a drive whose settings matter, save a full
 > parameter backup (for example with IndraWorks). Read-only commands: `nics`, `discover`, `identify`, `info`,
-> `params`, `test`, `watch`, `selftest`.
+> `params`, `watch`, `selftest`. `test` only sets the language and runs C0200 / C0500 (below).
 
 **Stored in the drive** (kept after power off). Only values that differ are written; the motion test changes are
 recorded as `old -> new` in the CSV column `motion_params_set`.
@@ -56,15 +58,22 @@ recorded as `old -> new` in the CSV column `motion_params_set`.
 |---|---|---|
 | `inventory`, `setip` (after `y` or `--yes`) | IP address, subnet mask, gateway | Unique address on the PC's subnet |
 | `inventory` (interactive, if the ID changes) | S-0-1302.0.3 Application type | Asset ID |
+| `inventory`, `test`, `motion` | S-0-0265 Language | English (1), so diagnosis texts are the same on every drive (`driveLanguage` in `tests.json`, −1 = leave it) |
 | Motion tests | P-0-1206 elements 1 / 2 | +/− jog velocity (30 rpm) |
 | | P-0-1214 | Bits 0, 5, 8, 9, 10 cleared (direct fixed-value selection, motor potentiometer off) |
 | | P-0-1201, P-0-1203, P-0-1211, P-0-1213 | Ramps (1000 rad/s²) |
-| | S-0-0147 | Homing parameter bits 8/7 = 01 (position at reference point) |
+| | P-0-1461, P-0-1463 | Setting-up mode ramp / deceleration, used by easy startup (100 rad/s²) |
+| | S-0-0147 | Homing parameter, whole word `0b0000.0000.1010.0100` with the drive's direction (bit 0) kept: motor encoder, reference mark only (no home switch, travel range limit switch or positive stop), position to the reference point |
+| | S-0-0448 | Bit 7 set: drive-controlled homing allowed with an absolute encoder (otherwise C0604) |
 | | S-0-0150, S-0-0052 | Reference offset and reference distance = 0 |
 | | S-0-0041, S-0-0042 | Homing velocity / acceleration (10 rpm, 1000 rad/s²) |
 | Motion tests, only with a brake | P-0-0525 | Bits 9–11 and 15 cleared (check both directions, load torque determined during the check) |
 | | P-0-0547 | Nominal load = 0 |
 | | P-0-0548.0.0 – .0.3 | Brake check window, velocity and times (10°, 10 rpm, 1000 ms, 1000 ms) |
+
+**Commands run by the hands-on tests** (before the power step): **C0200** switches the drive to operating mode if it
+is not in it, and **C0500** clears a drive error. Some units only let the power be switched on in operating mode
+without an error. What was done is recorded in `power_prep`.
 
 **Commands run by the motion tests:**
 
@@ -73,10 +82,13 @@ recorded as `old -> new` in the CSV column `motion_params_set`.
 - **C4700** easy startup mode for the duration of the tests (ended afterwards).
 - **C0400 / C0200** parameter mode, when a setting can only be changed there.
 - **C2100** holding brake check.
-- **C0500** clears a drive error left at the end (asks first in an interactive run).
+- **C0500** clears a drive fault met during the tests, so they can go on, and a drive error left at the end (asks
+  first in an interactive run). On an **RL** fault (for example F2008 "motor type has changed") this also makes the
+  drive take over the connected motor's parameters.
 
-While the axis moves, the tool also writes Drive ON (P-0-0120), the velocity selection (P-0-1200) and the velocity
-command (S-0-0036); these are set back to off / 0 when the tests end.
+While the axis moves, the tool also writes Drive ON (P-0-0120) and the velocity selection (P-0-1200); these are set
+back to off / 0 when the tests end. The velocity command S-0-0036 is not written: easy startup ignores it, and drives
+whose master communication maps it into the cyclic data refuse the write.
 
 ## Requirements
 
@@ -124,13 +136,17 @@ choose, and the choice is remembered.
 If `discover` finds no drives, check that the drives are on the adapter you chose and that Windows Firewall allows
 DriveInventory to receive UDP traffic (S/IP uses port 35021).
 
+If it finds only some of them and the drives are **daisy-chained**, one bad port, cable or unpowered drive hides
+every drive behind it. If IndraWorks misses the same drives, check the link LEDs after the last drive that was found.
+`inventory --expect N` warns when fewer than N drives answer.
+
 ## Commands
 
 | Command | What it does | Writes to drive? |
 |---|---|---|
-| `inventory [--nic N] [--operator NAME] [--gateway G] [--out file.csv\|folder] [--yes] [--no-ip] [--no-tests] [--no-motion] [--auto]` | Full run (below) | IPs (after confirm), asset ID, motion test settings |
+| `inventory [--nic N] [--operator NAME] [--gateway G] [--out file.csv\|folder] [--yes] [--no-ip] [--no-tests] [--no-motion] [--auto] [--expect N]` | Full run (below). `--expect N`: warn if fewer than N drives answer (interactive: browse again) | IPs (after confirm), asset ID, motion test settings |
 | `motion --ip A [--auto]` | Motion tests on one drive, results printed | Yes |
-| `test --ip A` | Hands-on tests on one drive, results printed | No |
+| `test --ip A` | Hands-on tests on one drive, results printed | Language only (plus C0200 / C0500 before the power step) |
 | `watch --ip A` | Live view: input bits, analog, DC bus, mains, E-Stop input, drive state, diagnosis | No |
 | `nics` | List adapters, flagging ones with a gateway (probably the internet port) | No |
 | `discover [--nic N]` | S/IP browse on one adapter | No |
@@ -154,8 +170,9 @@ DriveInventory to receive UDP traffic (S/IP uses port 35021).
 **Unattended** (`inventory --auto --nic N`): one safety confirmation for the whole batch, then no further questions.
 Before starting, check that every drive has mains or DC bus on, its E-Stop released, its axis free, a unique IP and
 its cable connected. IPs are only changed if you add `--yes`. Per drive, identity and power are read, the motion
-tests M0–M3 run, and the operator-only tests are recorded as `SKIPPED (unattended)`. A drive error left at the end
-is cleared and noted.
+tests M0–M3 run, and the operator-only tests are recorded as `SKIPPED (unattended)`. A drive fault during the tests
+is recorded and cleared without asking, and the tests go on (see Motion tests). A drive error left at the end is
+cleared and noted.
 
 ### Asset ID
 
@@ -182,11 +199,11 @@ rebooting, from the control panel, or over Sercos. The tool avoids creating conf
 All test settings are in `src/DriveInventory.Core/config/tests.json` (copied to `config\` next to the executable). Results are `PASS`, `FAIL (reason)` or
 `SKIPPED (reason)`.
 
-### Hands-on tests (read-only)
+### Hands-on tests (no parameters stored)
 
 | Step | Operator action | Recorded | PASS |
 |---|---|---|---|
-| Power | Switch on the mains contactor (converter, `HCS…`) or DC bus (inverter) | DC bus S-0-0380, mains peak S-0-1702.0.1 | Both ≥ 100 V |
+| Power | The tool first puts the drive in operating mode and clears a drive error (see above). Then switch on the mains contactor (converter, `HCS…`) or DC bus (inverter) | DC bus S-0-0380, mains peak S-0-1702.0.1 (recorded only: inverters, and converters wired as inverters, have none) | DC bus ≥ 100 V |
 | Digital inputs | Switch inputs 1–7 on, in any order | P-0-0303 bits 0–6 | All seen on |
 | Analog input | + max, then − max, then off | P-0-0210 | ≥ +9 V, ≤ −9 V, \|off\| ≤ 0.5 V |
 
@@ -202,11 +219,22 @@ values that differ are written, and each change is recorded as `IDN old -> new`.
 
 | Step | How it works | PASS |
 |---|---|---|
-| M0 Easy startup | Starts C4700, waits for power on, then Drive ON so the drive holds at standstill (AF) | Easy startup active, drive in AF |
+| M0 Easy startup | Switches the drive to operating mode (C0200) and clears a drive error if needed, starts C4700, waits for power on, then Drive ON (P-0-0120 bit 15) so the drive holds at standstill (AF) | Easy startup active, drive in AF |
 | M1 Jog | ±30 rpm for 3 s each way via P-0-1206 elements 1/2 (easy startup ignores S-0-0036) | Travel each way within ±10 % of expected (540°) |
-| M2 Brake check | C2100, only if a holding brake is configured (P-0-0525 bit 2) | P-0-0539 bit 1 |
+| M2 Brake check | C2100, only if a holding brake is configured (P-0-0525 bit 2). Also records how long the check ran (`brake_check_s`) and how far the shaft moved from its start position (`brake_max_move_deg`); a check that stops early with C2103 is shorter | P-0-0539 bit 1 |
 | M3 Homing | Clears any existing reference (C1500), then drive-controlled homing (C0600); the axis is left at 0 | Homed and within 1° of 0 |
 | M4 E-Stop | Operator presses the E-Stop while the drive is enabled (skipped with `--auto`) | The drive leaves AF |
+
+**Drive faults** during the tests (for example F2074 or F2008 when the drive changes to operating mode) are recorded
+in the CSV column `motion_faults`, cleared with C0500 (an interactive run asks first) and the tests go on. A jog,
+brake check or homing step that the fault interrupted is run once more, and its result shows the first attempt too
+(`retryAfterFault` in `tests.json`). If the same fault comes back, more than `maxFaultClears` (2) faults were
+cleared on the drive, or you decline, the remaining motion tests are skipped. Faults the drive logged in its error
+memory during the tests (P-0-0192, entries newer than before the tests by P-0-0193) but the tool did not see itself
+are added as `logged by drive`; the error the E-Stop test causes is not listed.
+
+The drive state (bb / Ab / AF, error) is read from **P-0-0115**, not S-0-0135: both carry the same bits, but on
+drives with Sercos master communication (KSM) S-0-0135 stays 0 when no master is connected.
 
 **However a run ends** (finished, skipped with S, Ctrl+C or error), the tool sets the velocity selection to 0,
 switches Drive ON off, clears any active command and ends easy startup mode. A drive error left at the end (for

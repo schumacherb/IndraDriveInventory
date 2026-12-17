@@ -3,8 +3,10 @@ using DriveInventory.Drive;
 namespace DriveInventory.Tests;
 
 /// <summary>
-/// Phase 2 operator-guided tests (no motion, no writes to the drive):
+/// Phase 2 operator-guided tests (no motion, no parameters stored):
 /// power on → digital inputs → analog input (+, −, off). E-Stop is in Phase 3 (MotionTests).
+/// Before the power step the drive is put in operating mode (C0200) and a drive error is cleared (C0500), because
+/// some drives only let the power be switched on then (e.g. a ready contact in the mains contactor circuit).
 /// Every step shows live values; Enter records, S skips. Results are returned as CSV column → value.
 /// </summary>
 public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string driveTypeCode, IOperator op)
@@ -17,6 +19,7 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
     {
         _r["supply_type"] = IsConverter ? "converter (mains)" : "inverter (DC bus)";
         op.WriteLine("\n  Hands-on tests. In each step: press Enter to record / continue, or S to skip the step.");
+        PrepareForPower();
         Power();
         DigitalInputs();
         Analog();
@@ -31,12 +34,13 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
     {
         var p = cfg.Power;
         _r["supply_type"] = IsConverter ? "converter (mains)" : "inverter (DC bus)";
+        PrepareForPower();
         double? dc = drive.ReadNumber(p.DcBusIdn);
-        double? mains = IsConverter ? drive.ReadNumber(p.MainsPeakIdn) : null;
+        double? mains = drive.ReadNumber(p.MainsPeakIdn);
         _r["dc_bus_V"] = Live.Csv(dc);
-        _r["mains_peak_V"] = IsConverter ? Live.Csv(mains) : "";
-        _r["test_power"] = dc >= p.DcBusMinV && (!IsConverter || mains >= p.MainsPeakMinV) ? "PASS" : "FAIL";
-        op.WriteLine($"\n  Power (read automatically): DC bus {Live.F(dc)}{(IsConverter ? $", mains peak {Live.F(mains)}" : "")} -> {_r["test_power"]}");
+        _r["mains_peak_V"] = Live.Csv(mains);
+        _r["test_power"] = PowerResult(dc);
+        op.WriteLine($"\n  Power (read automatically): DC bus {Live.F(dc)}, mains peak {Live.F(mains)} (recorded only) -> {_r["test_power"]}");
         foreach (var i in cfg.DigitalInputs.Inputs) _r[$"di_{i.Name}_seen_on"] = "";
         _r["test_digital_inputs"] = "SKIPPED (unattended)";
         _r["test_analog"] = "SKIPPED (unattended)";
@@ -45,6 +49,34 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
 
     // ------------------------------------------------------------------ 1. power
 
+    /// <summary>
+    /// Operating mode (C0200) and no drive error (C0500) before the power is switched on. Recorded in power_prep.
+    /// Commands only; no parameter is stored.
+    /// </summary>
+    private void PrepareForPower()
+    {
+        var ctl = new DriveControl(drive);
+        var done = new List<string>();
+        void Do(string what, Func<string> action)
+        {
+            var result = action();
+            if (result.Length == 0) return;
+            done.Add(result);
+            op.WriteLine($"  {what}: {result}");
+        }
+        if (!ctl.InOperatingMode())
+            op.WriteLine($"\n  The drive is not in operating mode ({drive.ReadText("S-0-0095")}); switching to it (C0200) so the power can be switched on ...");
+        Do("Operating mode", () => ctl.EnsureOperatingMode());
+        Do("Drive error", ctl.ClearFault);
+        if (!ctl.InOperatingMode() && done.Any(d => d.StartsWith("cleared", StringComparison.Ordinal)))
+            Do("Operating mode (after clearing the error)", () => ctl.EnsureOperatingMode());
+        _r["power_prep"] = done.Count == 0 ? "none needed" : string.Join("; ", done);
+    }
+
+    /// <summary>PASS / FAIL on the DC bus only. The mains peak is recorded but not judged: inverters, and converters
+    /// wired as inverters, have none.</summary>
+    private string PowerResult(double? dc) => dc >= cfg.Power.DcBusMinV ? "PASS" : $"FAIL (DC bus below {cfg.Power.DcBusMinV} V)";
+
     private bool Power()
     {
         var p = cfg.Power;
@@ -52,24 +84,23 @@ public sealed class HandsOnTests(DriveReader drive, TestConfig cfg, string drive
             IsConverter
                 ? "Switch ON the MAINS CONTACTOR for this drive."
                 : "Switch ON the DC BUS supply (power supply / converter feeding this drive).",
-            $"Expected: DC bus >= {p.DcBusMinV} V{(IsConverter ? $", mains peak >= {p.MainsPeakMinV} V" : "")}. Press Enter when it is on.");
+            $"Expected: DC bus >= {p.DcBusMinV} V (mains peak is recorded only). Press Enter when it is on.");
         while (true)
         {
             double? dc = null, mains = null;
             var key = op.Live(() =>
             {
                 dc = drive.ReadNumber(p.DcBusIdn);
-                if (IsConverter) mains = drive.ReadNumber(p.MainsPeakIdn);
-                return $"DC bus {Live.F(dc)}" + (IsConverter ? $"   mains peak {Live.F(mains)}" : "") + "   [Enter = record, S = skip]";
+                mains = drive.ReadNumber(p.MainsPeakIdn);
+                return $"DC bus {Live.F(dc)}   mains peak {Live.F(mains)}   {drive.ReadText("S-0-0095")}   [Enter = record, S = skip]";
             });
             if (key == LiveKey.Skip) { _r["test_power"] = "SKIPPED"; return false; }
 
             _r["dc_bus_V"] = Live.Csv(dc);
-            _r["mains_peak_V"] = IsConverter ? Live.Csv(mains) : "";
-            bool ok = dc >= p.DcBusMinV && (!IsConverter || mains >= p.MainsPeakMinV);
-            _r["test_power"] = ok ? "PASS" : "FAIL";
-            op.WriteLine($"  Recorded: DC bus {Live.F(dc)}{(IsConverter ? $", mains peak {Live.F(mains)}" : "")} -> {_r["test_power"]}");
-            if (ok) return true;
+            _r["mains_peak_V"] = Live.Csv(mains);
+            _r["test_power"] = PowerResult(dc);
+            op.WriteLine($"  Recorded: DC bus {Live.F(dc)}, mains peak {Live.F(mains)} -> {_r["test_power"]}");
+            if (_r["test_power"] == "PASS") return true;
             if (!Retry()) return false;
         }
     }

@@ -10,6 +10,13 @@ public sealed class TestConfig
     public AnalogCfg AnalogInput { get; set; } = new();
     public MotionCfg Motion { get; set; } = new();
 
+    /// <summary>Drive language written to S-0-0265 before anything is read (0 German, 1 English); -1 = leave it.</summary>
+    public int DriveLanguage { get; set; } = 1;
+
+    /// <summary>Set the drive's language as configured. Returns the change, an error text, or null if nothing changed.</summary>
+    public string? ApplyLanguage(DriveInventory.Drive.DriveReader drive) =>
+        DriveLanguage < 0 ? null : new DriveControl(drive).SetLanguage(DriveLanguage);
+
     /// <summary>Converter (takes mains, has a mains contactor) vs inverter (fed from a DC bus), by type-code prefix.</summary>
     public bool IsConverter(string driveTypeCode) =>
         Power.ConverterPrefixes.Any(p => driveTypeCode.StartsWith(p, StringComparison.OrdinalIgnoreCase));
@@ -19,7 +26,6 @@ public sealed class TestConfig
         public string DcBusIdn { get; set; } = "S-0-0380";
         public string MainsPeakIdn { get; set; } = "S-0-1702.0.1";
         public double DcBusMinV { get; set; } = 100;
-        public double MainsPeakMinV { get; set; } = 100;
         public List<string> ConverterPrefixes { get; set; } = ["HCS"];
     }
 
@@ -48,6 +54,8 @@ public sealed class TestConfig
         public double JogRpm { get; set; } = 30;
         public double JogSeconds { get; set; } = 3;
         public double RampRadS2 { get; set; } = 1000;
+        /// <summary>Easy startup (setting-up mode) acceleration/deceleration, P-0-1461 / P-0-1463.</summary>
+        public double SetupModeRampRadS2 { get; set; } = 100;
         public BrakeCheckCfg Brake { get; set; } = new();
         public HomingCfg Homing { get; set; } = new();
         /// <summary>Jog PASS: travel each way within ±this fraction of rpm × 6 × seconds (deg).</summary>
@@ -55,6 +63,10 @@ public sealed class TestConfig
         public double EnableTimeoutS { get; set; } = 5;
         public double HomingTimeoutS { get; set; } = 30;
         public double BrakeTimeoutS { get; set; } = 30;
+        /// <summary>Drive faults cleared (C0500) per drive so the motion tests can go on; a fault that comes back is never cleared twice.</summary>
+        public int MaxFaultClears { get; set; } = 2;
+        /// <summary>After a fault that interrupted a step (jog, brake check, homing) was cleared, run that step once more.</summary>
+        public bool RetryAfterFault { get; set; } = true;
         public string EStopInputIdn { get; set; } = "P-0-0223";
     }
 
@@ -92,6 +104,7 @@ public sealed class TestConfig
     public IEnumerable<string> Columns()
     {
         yield return "supply_type";
+        yield return "power_prep";
         yield return "dc_bus_V";
         yield return "mains_peak_V";
         yield return "test_power";
